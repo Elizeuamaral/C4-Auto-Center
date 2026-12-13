@@ -6,7 +6,7 @@ uso apenas em computador. Funciona 100% offline, sem mensalidade de servidor.
 - **Linguagem:** Python 3 (somente biblioteca padrão — sem `pip install`)
 - **Interface:** Tkinter
 - **Banco de dados:** SQLite local, criado automaticamente na primeira execução
-- **Versão:** 0.1.0 (Etapa 2)
+- **Versão:** 0.2.0 (layout comercial)
 
 ## Como rodar
 
@@ -16,15 +16,24 @@ Pré-requisito: Python 3.10 ou superior instalado
 
 ### Windows
 
-1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.1.0.zip`
+1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.2.0-Windows.zip`
    (ou clone este repositório).
-2. Abra a pasta do projeto, clique na barra de endereço do Explorer,
-   digite `cmd` e pressione Enter.
-3. Rode:
+2. Dê duplo clique em **"2 - ABRIR C4 Auto Center.bat"** para o uso normal,
+   ou em **"1 - TESTAR com dados de exemplo.bat"** para conhecer o sistema.
+3. Se o Windows mostrar que o **Controle de Aplicativo Inteligente bloqueou**
+   o arquivo `.bat` (ele bloqueia arquivos desse tipo vindos da internet),
+   clique com o botão direito no `.bat` → **Propriedades** → aba **Geral** →
+   marque **Desbloquear** → **Aplicar** → **OK**, e clique no arquivo de
+   novo. Não desative o Controle de Aplicativo Inteligente para isso.
+
+Também é possível abrir pela linha de comando: na pasta do projeto, clique na
+barra de endereço do Explorer, digite `cmd`, pressione Enter e rode:
 
 ```bat
 python main.py
 ```
+
+Se o Windows não reconhecer `python`, use `py main.py`.
 
 Para conhecer o sistema com dados de exemplo (clientes, agenda, OS e
 orçamento fictícios), rode uma vez com:
@@ -56,7 +65,7 @@ Para usar outro caminho: `python main.py --db caminho\do\banco.db`.
 fora do computador (pendrive ou nuvem). "Restaurar backup..." substitui os
 dados atuais pelos do arquivo escolhido.
 
-## Funcionalidades (v0.1.0)
+## Funcionalidades (v0.2.0)
 
 1. **Painel do dia** — agendamentos de hoje, veículos na oficina (OS abertas),
    orçamentos aguardando aprovação, faturamento recebido no mês e alerta de
@@ -138,15 +147,33 @@ Protótipo navegável aprovado por Elizeu em 2026-12-12, incluindo os ajustes:
 histórico de clientes/veículos e serviços/preços em tabela (sem tags), OS em
 kanban e agenda em calendário semana/mês.
 
-### Etapa 2 — Desenvolvimento ✅ v0.1.0
+### Etapa 2 — Desenvolvimento ✅ v0.2.0
 
 Sistema em Python + SQLite, apenas para computador, publicado no repositório
-`C4-Auto-Center` do GitHub.
+`C4-Auto-Center` do GitHub. A v0.1.0 foi validada funcional no Windows;
+a v0.2.0 reformulou o layout para apresentação comercial (menu lateral,
+cartões de indicadores, tabelas e kanban estilizados), sem alterar o banco
+de dados nem as funcionalidades.
+
+## Changelog
+
+### v0.2.0 — Layout comercial
+- Menu lateral escuro com identidade C4 Auto Center e navegação vertical
+- Painel do dia com indicadores em cartões e alerta de estoque baixo
+- Agenda em calendário semana/mês com eventos nas células e hoje destacado
+- Kanban com colunas coloridas, contagem e cartões de OS completos
+- Tabelas estilizadas (cabeçalho, linhas alternadas, status coloridos)
+- Busca ao digitar em serviços/clientes/peças e duplo clique para detalhes
+
+### v0.1.0 — Primeira versão funcional
+- Todas as funcionalidades: agenda, OS em kanban, orçamentos, serviços,
+  clientes/veículos com histórico, estoque, financeiro, relatórios e backup
 
 ## Status
 
 - [x] Etapa 1 aprovada
 - [x] Repositório `C4-Auto-Center` criado no GitHub
-- [x] Etapa 2 iniciada — v0.1.0 funcional
-- [ ] Validação no computador do Elizeu (Windows)
+- [x] Etapa 2 — v0.1.0 funcional, validada no Windows
+- [x] Layout comercial — v0.2.0
+- [ ] Validação do novo layout no computador do Elizeu (Windows)
 - [ ] Empacotamento .exe para venda

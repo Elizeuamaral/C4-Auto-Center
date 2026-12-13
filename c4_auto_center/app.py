@@ -1,9 +1,15 @@
-"""Interface desktop (Tkinter) do C4 Auto Center — somente biblioteca padrão."""
+"""Interface desktop (Tkinter) do C4 Auto Center — somente biblioteca padrão.
+
+v0.2.0: reformulação visual (menu lateral escuro, cartões, tabelas
+estilizadas, calendário e kanban redesenhados) preservando todas as
+funcionalidades e o banco de dados da v0.1.0.
+"""
 from __future__ import annotations
 
 import calendar as calendar_module
 import os
 import tkinter as tk
+import tkinter.font as tkfont
 from datetime import date, timedelta
 from tkinter import filedialog, messagebox, ttk
 
@@ -20,12 +26,414 @@ from .utils import (
 )
 
 WEEKDAYS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+WEEKDAYS_FULL = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira",
+                 "sexta-feira", "sábado", "domingo"]
 MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
           "agosto", "setembro", "outubro", "novembro", "dezembro"]
 
+# ---------------------------------------------------------------------------
+# Identidade visual
+# ---------------------------------------------------------------------------
+SIDEBAR_BG = "#141F2E"        # azul-marinho/grafite
+SIDEBAR_HOVER = "#1C2B3F"
+SIDEBAR_ACTIVE = "#22344C"
+SIDEBAR_TEXT = "#B9C7D8"
+SIDEBAR_MUTED = "#7E90A8"
+SIDEBAR_FAINT = "#5F738C"
+ACCENT = "#E86A17"            # laranja automotivo (cor de destaque única)
+ACCENT_HOVER = "#CF5C0E"
+ACCENT_PRESSED = "#B84F0B"
+ACCENT_TINT = "#FFF4EA"
+CONTENT_BG = "#EDF0F4"
+CARD_BG = "#FFFFFF"
+BORDER = "#D9E1EA"
+BORDER_STRONG = "#C3CEDA"
+TEXT = "#1B2836"
+TEXT_SECONDARY = "#54687E"
+TEXT_MUTED = "#7C8DA1"
+SELECT_BG = "#FDE3CC"
+HEADING_BG = "#1E2E44"
+HEADING_HOVER = "#273C59"
+ROW_ALT = "#F7F9FC"
 
+# status -> (cor do texto, fundo suave da linha/pílula, cor forte p/ cabeçalhos)
+STATUS_STYLES = {
+    "aguardando": ("#92400E", "#FFFBEB", "#D97706"),
+    "em_execucao": ("#1E40AF", "#EFF6FF", "#2563EB"),
+    "aguardando_pecas": ("#5B21B6", "#F5F3FF", "#7C3AED"),
+    "pronto": ("#166534", "#F0FDF4", "#16A34A"),
+    "entregue": ("#33475E", "#EEF2F7", "#64748B"),
+    "cancelada": ("#991B1B", "#FEF2F2", "#DC2626"),
+    "rascunho": ("#475569", "#F1F5F9", "#64748B"),
+    "enviado": ("#1E40AF", "#EFF6FF", "#2563EB"),
+    "aprovado": ("#166534", "#F0FDF4", "#16A34A"),
+    "recusado": ("#991B1B", "#FEF2F2", "#DC2626"),
+    "vencido": ("#9A3412", "#FFF7ED", "#EA580C"),
+    "agendado": ("#1E40AF", "#EFF6FF", "#2563EB"),
+    "checkin": ("#166534", "#F0FDF4", "#16A34A"),
+    "cancelado": ("#991B1B", "#FEF2F2", "#DC2626"),
+    "concluido": ("#33475E", "#EEF2F7", "#64748B"),
+    "pago": ("#166534", "#F0FDF4", "#16A34A"),
+    "aberto": ("#92400E", "#FFFBEB", "#D97706"),
+    "estoque_baixo": ("#991B1B", "#FEF2F2", "#DC2626"),
+}
+
+PAGES = [
+    ("painel", "Painel", "Painel do dia"),
+    ("agenda", "Agenda", "Agenda"),
+    ("os", "Ordens de serviço", "Ordens de serviço"),
+    ("orcamentos", "Orçamentos", "Orçamentos"),
+    ("servicos", "Serviços e preços", "Serviços e preços"),
+    ("clientes", "Clientes e veículos", "Clientes e veículos"),
+    ("pecas", "Peças e estoque", "Peças e estoque"),
+    ("financeiro", "Financeiro", "Financeiro"),
+    ("relatorios", "Relatórios", "Relatórios"),
+    ("config", "Configurações", "Configurações"),
+]
+PAGE_SUBTITLES = {
+    "agenda": "Agendamentos por semana ou mês — clique em um dia para ver os horários",
+    "os": "Arraste os cartões entre as colunas ou use os botões Avançar e Voltar",
+    "orcamentos": "Ao aprovar um orçamento, a ordem de serviço é gerada automaticamente",
+    "servicos": "Catálogo de serviços e preços da oficina",
+    "clientes": "Cadastro de clientes, veículos e histórico de atendimentos",
+    "pecas": "Controle de peças, custos, preços de venda e estoque mínimo",
+    "financeiro": "Contas a receber geradas na entrega das ordens de serviço",
+    "relatorios": "Faturamento do período, serviços mais vendidos e clientes frequentes",
+    "config": "Dados da oficina, backup e restauração do banco de dados",
+}
+
+FONT = "TkDefaultFont"  # substituído em setup_theme() pela melhor fonte disponível
+
+
+def F(size, bold=False, italic=False):
+    style = " ".join(part for part, on in (("bold", bold), ("italic", italic)) if on)
+    return (FONT, size, style) if style else (FONT, size)
+
+
+def setup_theme(root):
+    """Escolhe a fonte (Segoe UI no Windows) e estiliza os widgets ttk."""
+    global FONT
+    families = set(tkfont.families(root))
+    for candidate in ("Segoe UI", "Noto Sans", "DejaVu Sans", "Helvetica", "Arial"):
+        if candidate in families:
+            FONT = candidate
+            break
+    else:
+        FONT = tkfont.nametofont("TkDefaultFont").actual("family")
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
+        try:
+            tkfont.nametofont(name).configure(family=FONT, size=10)
+        except tk.TclError:
+            pass
+    root.option_add("*Font", F(10))
+    root.option_add("*TCombobox*Listbox.font", F(10))
+    root.option_add("*TCombobox*Listbox.background", CARD_BG)
+    root.option_add("*TCombobox*Listbox.foreground", TEXT)
+    root.option_add("*TCombobox*Listbox.selectBackground", SELECT_BG)
+    root.option_add("*TCombobox*Listbox.selectForeground", TEXT)
+
+    style = ttk.Style(root)
+    try:
+        style.theme_use("clam")
+    except tk.TclError:
+        pass
+
+    def flat(name, **kw):
+        base = dict(relief="flat", borderwidth=1)
+        base.update(kw)
+        style.configure(name, **base)
+
+    # Botões
+    flat("Primary.TButton", background=ACCENT, foreground="#FFFFFF",
+         bordercolor=ACCENT_PRESSED, lightcolor=ACCENT, darkcolor=ACCENT,
+         font=F(10, bold=True), padding=(16, 7), focusthickness=1,
+         focuscolor="#F5B27D")
+    style.map("Primary.TButton",
+              background=[("pressed", ACCENT_PRESSED), ("active", ACCENT_HOVER),
+                          ("disabled", "#E8C4A8")],
+              lightcolor=[("active", ACCENT_HOVER), ("pressed", ACCENT_PRESSED)],
+              darkcolor=[("active", ACCENT_HOVER), ("pressed", ACCENT_PRESSED)],
+              foreground=[("disabled", "#FFFFFF")])
+    flat("Secondary.TButton", background="#F7FAFC", foreground="#24344A",
+         bordercolor="#A9BCD2", lightcolor="#F7FAFC", darkcolor="#F7FAFC",
+         font=F(10), padding=(14, 7), focusthickness=1, focuscolor="#9DB8D2")
+    style.map("Secondary.TButton",
+              background=[("pressed", "#DFE7F0"), ("active", "#EDF1F6")],
+              lightcolor=[("active", "#EDF1F6"), ("pressed", "#DFE7F0")],
+              darkcolor=[("active", "#EDF1F6"), ("pressed", "#DFE7F0")],
+              bordercolor=[("active", "#7E97B4")])
+    flat("Danger.TButton", background=CARD_BG, foreground="#B42318",
+         bordercolor="#E5A49E", lightcolor=CARD_BG, darkcolor=CARD_BG,
+         font=F(10), padding=(14, 7), focusthickness=1, focuscolor="#E8A49E")
+    style.map("Danger.TButton",
+              background=[("pressed", "#FBE3E0"), ("active", "#FDF0EF")],
+              lightcolor=[("active", "#FDF0EF"), ("pressed", "#FBE3E0")],
+              darkcolor=[("active", "#FDF0EF"), ("pressed", "#FBE3E0")])
+    for small, base in (("TinyPrimary.TButton", "Primary.TButton"),
+                        ("TinySecondary.TButton", "Secondary.TButton"),
+                        ("SmallPrimary.TButton", "Primary.TButton"),
+                        ("SmallSecondary.TButton", "Secondary.TButton"),
+                        ("SmallDanger.TButton", "Danger.TButton")):
+        style.configure(small, padding=(7, 4) if small.startswith("Tiny") else (9, 4),
+                        font=F(9, bold=base == "Primary.TButton"))
+        style.map(small,
+                  background=style.map(base, "background"),
+                  lightcolor=style.map(base, "lightcolor"),
+                  darkcolor=style.map(base, "darkcolor"),
+                  bordercolor=style.map(base, "bordercolor"),
+                  foreground=style.map(base, "foreground"))
+
+    # Combobox
+    flat("TCombobox", fieldbackground=CARD_BG, background=CARD_BG,
+         foreground=TEXT, bordercolor=BORDER_STRONG, lightcolor=CARD_BG,
+         darkcolor=CARD_BG, arrowcolor=TEXT_SECONDARY, padding=(8, 6),
+         selectbackground=CARD_BG, selectforeground=TEXT, font=F(10))
+    style.map("TCombobox",
+              fieldbackground=[("readonly", CARD_BG), ("disabled", "#EEF2F7")],
+              bordercolor=[("focus", ACCENT), ("active", "#A9BCD2")],
+              arrowcolor=[("active", ACCENT)])
+
+    # Tabelas
+    style.configure("Treeview", background=CARD_BG, fieldbackground=CARD_BG,
+                    foreground=TEXT, font=F(10), rowheight=28,
+                    borderwidth=0, relief="flat")
+    style.map("Treeview",
+              background=[("selected", SELECT_BG)],
+              foreground=[("selected", TEXT)])
+    style.configure("Treeview.Heading", background=HEADING_BG, foreground="#FFFFFF",
+                    font=F(9, bold=True), relief="flat", borderwidth=0,
+                    padding=(8, 7), lightcolor=HEADING_BG, darkcolor=HEADING_BG)
+    style.map("Treeview.Heading", background=[("active", HEADING_HOVER)],
+              lightcolor=[("active", HEADING_HOVER)],
+              darkcolor=[("active", HEADING_HOVER)])
+
+    # Barras de rolagem
+    for orient in ("Vertical", "Horizontal"):
+        flat(f"{orient}.TScrollbar", background="#C7D2DE", troughcolor="#EEF2F7",
+             bordercolor="#EEF2F7", lightcolor="#C7D2DE", darkcolor="#C7D2DE",
+             arrowcolor=TEXT_SECONDARY, arrowsize=12, width=12, gripcount=0)
+        style.map(f"{orient}.TScrollbar",
+                  background=[("active", "#A9BCD2"), ("pressed", ACCENT)],
+                  lightcolor=[("active", "#A9BCD2")],
+                  darkcolor=[("active", "#A9BCD2")])
+    style.configure("TSeparator", background=BORDER)
+    return FONT
+
+
+# ---------------------------------------------------------------------------
+# Componentes reutilizáveis
+# ---------------------------------------------------------------------------
 def money_entry(cents) -> str:
     return f"{(cents or 0) / 100:.2f}".replace(".", ",")
+
+
+def label(parent, text, size=10, bold=False, italic=False, fg=TEXT, bg=CARD_BG,
+          anchor="w", justify="left", wraplength=0):
+    return tk.Label(parent, text=text, font=F(size, bold, italic), fg=fg, bg=bg,
+                    anchor=anchor, justify=justify, wraplength=wraplength)
+
+
+def card(parent, bg=CARD_BG):
+    return tk.Frame(parent, bg=bg, highlightthickness=1,
+                    highlightbackground=BORDER, highlightcolor=BORDER)
+
+
+def card_header(parent, title, subtitle=None):
+    """Cabeçalho de cartão; devolve o frame para adicionar ações à direita."""
+    header = tk.Frame(parent, bg=CARD_BG)
+    header.pack(fill="x", padx=14, pady=(10, 6))
+    label(header, title, size=11, bold=True).pack(side="left")
+    if subtitle:
+        label(header, subtitle, size=9, fg=TEXT_MUTED).pack(side="left", padx=(8, 0),
+                                                            pady=(3, 0))
+    return header
+
+
+class EntryField(tk.Frame):
+    """Campo de texto com borda, respiro interno e placeholder opcional."""
+
+    def __init__(self, parent, textvariable=None, width=30, placeholder=None):
+        super().__init__(parent, bg=CARD_BG, highlightthickness=1,
+                         highlightbackground=BORDER_STRONG, highlightcolor=BORDER_STRONG)
+        self.var = textvariable if textvariable is not None else tk.StringVar()
+        self.placeholder = placeholder
+        self._placeholder_on = False
+        self.entry = tk.Entry(
+            self, textvariable=self.var, width=width, font=F(10), bd=0,
+            relief="flat", bg=CARD_BG, fg=TEXT, insertbackground=TEXT,
+            selectbackground=SELECT_BG, selectforeground=TEXT,
+            highlightthickness=0)
+        self.entry.pack(fill="both", expand=True, padx=9, pady=6)
+        self.entry.bind("<FocusIn>", self._focus_in)
+        self.entry.bind("<FocusOut>", self._focus_out)
+        if placeholder and not self.var.get():
+            self._show_placeholder()
+
+    def _show_placeholder(self):
+        self._placeholder_on = True
+        self.var.set(self.placeholder)
+        self.entry.configure(fg=TEXT_MUTED)
+
+    def _focus_in(self, _event=None):
+        self.configure(highlightbackground=ACCENT, highlightcolor=ACCENT)
+        if self._placeholder_on and self.var.get() == self.placeholder:
+            self._placeholder_on = False
+            self.var.set("")
+            self.entry.configure(fg=TEXT)
+
+    def _focus_out(self, _event=None):
+        self.configure(highlightbackground=BORDER_STRONG,
+                       highlightcolor=BORDER_STRONG)
+        if self.placeholder and not self.var.get():
+            self._show_placeholder()
+
+    def value(self):
+        if self._placeholder_on and self.var.get() == self.placeholder:
+            return ""
+        return self.var.get().strip()
+
+    def set_value(self, text):
+        self._placeholder_on = False
+        self.var.set(text)
+        self.entry.configure(fg=TEXT)
+        if self.placeholder and not text:
+            self._show_placeholder()
+
+    def set_width(self, width):
+        self.entry.configure(width=width)
+
+    def set_placeholder(self, text):
+        if self._placeholder_on:
+            self.placeholder = text
+            self.var.set(text)
+        else:
+            self.placeholder = text
+
+    def focus_set(self):  # noqa: D102 - delega para o Entry interno
+        self.entry.focus_set()
+
+    def bind_return(self, command):
+        self.entry.bind("<Return>", lambda _e: command())
+
+
+def make_tree(parent, columns, height=12):
+    """Tabela estilizada. columns: (nome, largura, âncora[, estica])."""
+    wrapper = tk.Frame(parent, bg=CARD_BG, highlightthickness=1,
+                       highlightbackground=BORDER, highlightcolor=BORDER)
+    wrapper.pack(fill="both", expand=True)
+    names = [c[0] for c in columns]
+    tree = ttk.Treeview(wrapper, columns=names, show="headings", height=height,
+                        selectmode="browse")
+    for spec in columns:
+        name, width, anchor = spec[0], spec[1], spec[2]
+        stretch = len(spec) > 3 and spec[3]
+        tree.heading(name, text=name.upper(), anchor=anchor)
+        tree.column(name, width=width, minwidth=56 if stretch else width,
+                    anchor=anchor, stretch=bool(stretch))
+    scroll = ttk.Scrollbar(wrapper, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=scroll.set)
+    tree.pack(side="left", fill="both", expand=True)
+    scroll.pack(side="right", fill="y")
+    stretch = [c for c in columns if len(c) > 3 and c[3]]
+    if stretch:
+        stretch_name = stretch[0][0]
+        others_width = sum(c[1] for c in columns if c[0] != stretch_name)
+
+        def fit_stretch_column(event, tree=tree, name=stretch_name,
+                               others=others_width):
+            # A coluna flexível absorve a diferença: a tabela sempre cabe
+            # na largura disponível, sem cortar a última coluna.
+            target = max(90, event.width - others - 2)
+            if abs(tree.column(name, "width") - target) > 1:
+                tree.column(name, width=target)
+
+        tree.bind("<Configure>", fit_stretch_column)
+    tree.tag_configure("even", background=CARD_BG)
+    tree.tag_configure("odd", background=ROW_ALT)
+    for status, (fg, bg, _strong) in STATUS_STYLES.items():
+        tree.tag_configure(f"st_{status}", background=bg, foreground=fg)
+    tree._empty_label = tk.Label(tree, text="", font=F(10, italic=True),
+                                 fg=TEXT_MUTED, bg=CARD_BG)
+
+    def place_empty(event=None, tree=tree):
+        if tree._empty_label.winfo_ismapped():
+            y = max(64, int(tree.winfo_height() * 0.55))
+            tree._empty_label.place(relx=0.5, y=y, anchor="center")
+
+    tree._place_empty = place_empty
+    tree.bind("<Configure>", place_empty, add="+")
+    return tree
+
+
+def add_row(tree, iid, values, status=None):
+    """Insere linha com zebra ou cor de status."""
+    if status and status in STATUS_STYLES:
+        tags = (f"st_{status}",)
+    else:
+        tags = ("odd" if len(tree.get_children()) % 2 else "even",)
+    if iid:
+        tree.insert("", "end", iid=iid, values=values, tags=tags)
+    else:
+        tree.insert("", "end", values=values, tags=tags)
+
+
+def set_empty(tree, text):
+    """Mostra/esconde a mensagem amigável de tabela vazia."""
+    if text:
+        tree._empty_label.configure(text=text)
+        y = max(64, int(tree.winfo_height() * 0.55))
+        tree._empty_label.place(relx=0.5, y=y, anchor="center")
+        tree._empty_label.lift()
+    else:
+        tree._empty_label.place_forget()
+
+
+def selected_id(tree):
+    selection = tree.selection()
+    if selection and str(selection[0]).isdigit():
+        return int(selection[0])
+    return None
+
+
+def center_window(window, parent):
+    window.update_idletasks()
+    width = window.winfo_width() or window.winfo_reqwidth()
+    height = window.winfo_height() or window.winfo_reqheight()
+    if parent is not None and parent.winfo_exists():
+        x = parent.winfo_rootx() + (parent.winfo_width() - width) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - height) // 2
+    else:
+        x = (window.winfo_screenwidth() - width) // 2
+        y = (window.winfo_screenheight() - height) // 2
+    x = max(0, min(x, window.winfo_screenwidth() - width))
+    y = max(0, min(y, window.winfo_screenheight() - height))
+    window.geometry(f"+{x}+{y}")
+
+
+def round_rectangle(canvas, x1, y1, x2, y2, radius, **kwargs):
+    points = [x1 + radius, y1, x2 - radius, y1, x2, y1, x2, y1 + radius,
+              x2, y2 - radius, x2, y2, x2 - radius, y2, x1 + radius, y2,
+              x1, y2, x1, y2 - radius, x1, y1 + radius, x1, y1]
+    return canvas.create_polygon(points, smooth=True, **kwargs)
+
+
+def small_button(parent, text, command, primary=False):
+    if primary:
+        return tk.Button(parent, text=text, command=command, font=F(9, bold=True),
+                         bg=ACCENT, fg="#FFFFFF", activebackground=ACCENT_HOVER,
+                         activeforeground="#FFFFFF", bd=1, relief="solid",
+                         highlightthickness=0, padx=6, pady=4, cursor="hand2")
+    return tk.Button(parent, text=text, command=command, font=F(9),
+                     bg="#F7FAFC", fg="#24344A", activebackground="#EDF1F6",
+                     activeforeground="#24344A", bd=1, relief="solid",
+                     highlightthickness=0, padx=6, pady=4, cursor="hand2")
+
+
+def status_pill(parent, text, status, bg=CARD_BG):
+    fg, tint, _strong = STATUS_STYLES.get(status, (TEXT_SECONDARY, "#EEF2F7", TEXT_MUTED))
+    pill = tk.Label(parent, text=text, font=F(9, bold=True), fg=fg, bg=tint,
+                    padx=9, pady=2)
+    return pill
 
 
 class FormDialog(tk.Toplevel):
@@ -34,29 +442,43 @@ class FormDialog(tk.Toplevel):
     def __init__(self, parent, title, fields, initial=None):
         super().__init__(parent)
         self.title(title)
+        self.configure(bg=CARD_BG)
         self.resizable(False, False)
         self.result = None
         self.vars = {}
         initial = initial or {}
-        for row, (key, label, kind, options) in enumerate(fields):
-            ttk.Label(self, text=label).grid(row=row, column=0, sticky="e", padx=8, pady=4)
+        body = tk.Frame(self, bg=CARD_BG)
+        body.pack(fill="both", expand=True, padx=22, pady=18)
+        label(body, title, size=13, bold=True).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 14))
+        body.columnconfigure(1, weight=1)
+        first_widget = None
+        for row, (key, field_label, kind, options) in enumerate(fields, start=1):
+            label(body, field_label, fg=TEXT_SECONDARY).grid(
+                row=row, column=0, sticky="e", padx=(0, 12), pady=5)
             var = tk.StringVar(value=str(initial.get(key, "") or ""))
             self.vars[key] = var
             if kind == "combo":
-                widget = ttk.Combobox(self, textvariable=var, values=options or [],
-                                      width=42, state="readonly")
+                widget = ttk.Combobox(body, textvariable=var, values=options or [],
+                                      width=44, state="readonly")
             else:
-                widget = ttk.Entry(self, textvariable=var, width=44)
-            widget.grid(row=row, column=1, sticky="w", padx=8, pady=4)
-            if row == 0:
-                widget.focus_set()
-        buttons = ttk.Frame(self)
-        buttons.grid(row=len(fields), column=0, columnspan=2, pady=10)
-        ttk.Button(buttons, text="Salvar", command=self._save).pack(side="left", padx=4)
-        ttk.Button(buttons, text="Cancelar", command=self.destroy).pack(side="left", padx=4)
+                widget = EntryField(body, textvariable=var, width=44)
+            widget.grid(row=row, column=1, sticky="ew", pady=5)
+            if first_widget is None:
+                first_widget = widget
+        buttons = tk.Frame(body, bg=CARD_BG)
+        buttons.grid(row=len(fields) + 1, column=0, columnspan=2, sticky="e",
+                     pady=(16, 0))
+        ttk.Button(buttons, text="Cancelar", style="Secondary.TButton",
+                   command=self.destroy).pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text="Salvar", style="Primary.TButton",
+                   command=self._save).pack(side="left")
         self.bind("<Return>", lambda _e: self._save())
         self.bind("<Escape>", lambda _e: self.destroy())
         self.transient(parent)
+        center_window(self, parent)
+        if first_widget is not None:
+            first_widget.focus_set()
         self.grab_set()
         self.wait_window()
 
@@ -65,48 +487,130 @@ class FormDialog(tk.Toplevel):
         self.destroy()
 
 
-def make_tree(parent, columns, widths, height=12):
-    tree = ttk.Treeview(parent, columns=columns, show="headings", height=height)
-    for column, width in zip(columns, widths):
-        tree.heading(column, text=column)
-        tree.column(column, width=width, anchor="w")
-    scroll = ttk.Scrollbar(parent, orient="vertical", command=tree.yview)
-    tree.configure(yscrollcommand=scroll.set)
-    tree.pack(side="left", fill="both", expand=True)
-    scroll.pack(side="right", fill="y")
-    return tree
+# ---------------------------------------------------------------------------
+# Ícones do menu lateral (desenhados em Canvas, só biblioteca padrão)
+# ---------------------------------------------------------------------------
+def _icon_painel(c, color):
+    for x, y in ((3, 3), (11, 3), (3, 11), (11, 11)):
+        c.create_rectangle(x, y, x + 6, y + 6, outline=color, width=1.7)
 
 
-def selected_id(tree):
-    selection = tree.selection()
-    return int(selection[0]) if selection else None
+def _icon_agenda(c, color):
+    c.create_rectangle(3, 4.5, 17, 17.5, outline=color, width=1.7)
+    c.create_line(3, 8.5, 17, 8.5, fill=color, width=1.7)
+    c.create_line(6.5, 2.5, 6.5, 6, fill=color, width=1.7, capstyle="round")
+    c.create_line(13.5, 2.5, 13.5, 6, fill=color, width=1.7, capstyle="round")
+    for x, y in ((6.2, 11.5), (10, 11.5), (13.8, 11.5), (6.2, 15), (10, 15)):
+        c.create_oval(x - 1.1, y - 1.1, x + 1.1, y + 1.1, fill=color, outline="")
+
+
+def _icon_os(c, color):
+    c.create_rectangle(4.5, 3.5, 15.5, 17.5, outline=color, width=1.7)
+    c.create_rectangle(7.5, 2, 12.5, 5.5, outline=color, width=1.7,
+                       fill=SIDEBAR_BG)
+    for y, x2 in ((9.5, 13), (12.5, 13), (15.5, 11)):
+        c.create_line(7, y, x2, y, fill=color, width=1.7, capstyle="round")
+
+
+def _icon_orcamentos(c, color):
+    c.create_polygon(5, 2.5, 12, 2.5, 15.5, 6, 15.5, 17.5, 5, 17.5,
+                     outline=color, fill="", width=1.7)
+    c.create_line(12, 2.5, 12, 6, 15.5, 6, fill=color, width=1.7)
+    for y in (10.5, 13.5):
+        c.create_line(7.5, y, 13, y, fill=color, width=1.7, capstyle="round")
+
+
+def _icon_servicos(c, color):
+    c.create_polygon(3.5, 3.5, 10.5, 3.5, 16.5, 9.5, 9.5, 16.5, 3.5, 10.5,
+                     outline=color, fill="", width=1.7)
+    c.create_oval(5.6, 5.6, 8.2, 8.2, outline=color, width=1.7)
+
+
+def _icon_clientes(c, color):
+    c.create_oval(7, 2.8, 13, 8.8, outline=color, width=1.7)
+    c.create_arc(3.2, 10, 16.8, 21, start=20, extent=140, style="arc",
+                 outline=color, width=1.7)
+
+
+def _icon_pecas(c, color):
+    c.create_polygon(10, 2.8, 16.8, 6.4, 10, 10, 3.2, 6.4,
+                     outline=color, fill="", width=1.7)
+    c.create_line(3.2, 6.4, 3.2, 13.6, 10, 17.2, 16.8, 13.6, 16.8, 6.4,
+                   fill=color, width=1.7)
+    c.create_line(10, 10, 10, 17.2, fill=color, width=1.7)
+
+
+def _icon_financeiro(c, color):
+    c.create_rectangle(2.5, 5.5, 17.5, 14.5, outline=color, width=1.7)
+    c.create_oval(7.4, 7.4, 12.6, 12.6, outline=color, width=1.7)
+    for x in (5, 15):
+        c.create_oval(x - 1, 9, x + 1, 11, fill=color, outline="")
+
+
+def _icon_relatorios(c, color):
+    for x, top in ((3.8, 11), (8.4, 7), (13, 3.8)):
+        c.create_rectangle(x, top, x + 3.2, 17.2, outline=color, width=1.7)
+
+
+def _gear(c, color, radius_out=6.4, radius_in=4.2, spokes=8, width=2.7):
+    import math
+    for i in range(spokes):
+        angle = 2 * math.pi * i / spokes
+        c.create_line(10 + radius_in * math.cos(angle), 10 + radius_in * math.sin(angle),
+                      10 + radius_out * math.cos(angle), 10 + radius_out * math.sin(angle),
+                      fill=color, width=width, capstyle="round")
+    c.create_oval(10 - 3.4, 10 - 3.4, 10 + 3.4, 10 + 3.4, outline=color, width=1.8)
+
+
+def _icon_config(c, color):
+    _gear(c, color)
+
+
+NAV_ICONS = {
+    "painel": _icon_painel, "agenda": _icon_agenda, "os": _icon_os,
+    "orcamentos": _icon_orcamentos, "servicos": _icon_servicos,
+    "clientes": _icon_clientes, "pecas": _icon_pecas,
+    "financeiro": _icon_financeiro, "relatorios": _icon_relatorios,
+    "config": _icon_config,
+}
 
 
 class App:
     def __init__(self, db):
         self.db = db
         self.root = tk.Tk()
+        setup_theme(self.root)
         self.root.title(f"C4 Auto Center v{__version__}")
-        self.root.geometry("1240x780")
-        self.root.minsize(1024, 640)
+        self.root.configure(bg=CONTENT_BG)
+        width = min(1280, self.root.winfo_screenwidth() - 40)
+        height = min(800, self.root.winfo_screenheight() - 60)
+        self.root.geometry(f"{width}x{height}")
+        self.root.minsize(1080, 720)
+        center_window(self.root, None)
         self.agenda_mode = "semana"
         self.agenda_anchor = date.today()
         self.selected_day = date.today()
         self._refreshing_clients = False
         self._drag_os_id = None
-        self._build_header()
-        self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(fill="both", expand=True, padx=8, pady=8)
+        self._drag_card = None
+        self.current_page = "painel"
+
+        self.root.columnconfigure(1, weight=1)
+        self.root.rowconfigure(0, weight=1)
+        self._build_sidebar()
+        content = tk.Frame(self.root, bg=CONTENT_BG)
+        content.grid(row=0, column=1, sticky="nsew")
+        content.columnconfigure(0, weight=1)
+        content.rowconfigure(1, weight=1)
+        self._build_topbar(content)
+        page_area = tk.Frame(content, bg=CONTENT_BG)
+        page_area.grid(row=1, column=0, sticky="nsew")
+        page_area.columnconfigure(0, weight=1)
+        page_area.rowconfigure(0, weight=1)
         self.tabs = {}
-        for key, label in [
-            ("painel", "Painel do dia"), ("agenda", "Agenda"),
-            ("os", "Ordens de serviço"), ("orcamentos", "Orçamentos"),
-            ("servicos", "Serviços e preços"), ("clientes", "Clientes e veículos"),
-            ("pecas", "Peças e estoque"), ("financeiro", "Financeiro"),
-            ("relatorios", "Relatórios"), ("config", "Configurações"),
-        ]:
-            frame = ttk.Frame(self.notebook)
-            self.notebook.add(frame, text=label)
+        for key, _nav, _title in PAGES:
+            frame = tk.Frame(page_area, bg=CONTENT_BG)
+            frame.grid(row=0, column=0, sticky="nsew", padx=20, pady=16)
             self.tabs[key] = frame
         self._build_dashboard()
         self._build_agenda()
@@ -118,15 +622,152 @@ class App:
         self._build_finance()
         self._build_reports()
         self._build_settings()
-        self.notebook.bind("<<NotebookTabChanged>>", lambda _e: self.refresh_all())
-        self.refresh_all()
+        self.show_tab("painel")
+
+    # ---------- estrutura: menu lateral + topo ----------
+    def _build_sidebar(self):
+        sidebar = tk.Frame(self.root, bg=SIDEBAR_BG, width=232)
+        sidebar.grid(row=0, column=0, sticky="nsew")
+        sidebar.grid_propagate(False)
+        sidebar.columnconfigure(0, weight=1)
+        sidebar.rowconfigure(2, weight=1)
+
+        brand = tk.Frame(sidebar, bg=SIDEBAR_BG)
+        brand.grid(row=0, column=0, sticky="ew", padx=18, pady=(20, 6))
+        logo = tk.Canvas(brand, width=42, height=42, bg=SIDEBAR_BG,
+                         highlightthickness=0)
+        logo.pack(side="left")
+        round_rectangle(logo, 1, 1, 41, 41, 10, fill=ACCENT, outline="")
+        logo.create_text(21, 22, text="C4", fill="#FFFFFF", font=F(15, bold=True))
+        brand_text = tk.Frame(brand, bg=SIDEBAR_BG)
+        brand_text.pack(side="left", padx=(12, 0))
+        label(brand_text, "C4 Auto Center", size=13, bold=True, fg="#FFFFFF",
+              bg=SIDEBAR_BG).pack(anchor="w")
+        label(brand_text, "Gestão para oficinas", size=9, fg=SIDEBAR_MUTED,
+              bg=SIDEBAR_BG).pack(anchor="w")
+
+        label(sidebar, "MENU", size=9, bold=True, fg=SIDEBAR_FAINT,
+              bg=SIDEBAR_BG).grid(row=1, column=0, sticky="w", padx=22,
+                                  pady=(18, 6))
+        nav = tk.Frame(sidebar, bg=SIDEBAR_BG)
+        nav.grid(row=2, column=0, sticky="new")
+        self.nav_items = {}
+        for key, nav_label, _title in PAGES:
+            item = tk.Frame(nav, bg=SIDEBAR_BG, cursor="hand2", takefocus=1,
+                            highlightthickness=1, highlightbackground=SIDEBAR_BG,
+                            highlightcolor="#3D5878")
+            item.pack(fill="x", padx=12, pady=2)
+            bar = tk.Frame(item, bg=SIDEBAR_BG, width=4)
+            bar.pack(side="left", fill="y")
+            icon = tk.Canvas(item, width=20, height=20, bg=SIDEBAR_BG,
+                             highlightthickness=0)
+            icon.pack(side="left", padx=(12, 10), pady=8)
+            text = label(item, nav_label, size=10, fg=SIDEBAR_TEXT, bg=SIDEBAR_BG)
+            text.pack(side="left", pady=8)
+            self.nav_items[key] = (item, bar, icon, text)
+            for widget in (item, bar, icon, text):
+                widget.bind("<Button-1>", lambda _e, k=key: self.show_tab(k))
+                widget.bind("<Enter>", lambda _e, k=key: self._nav_hover(k, True))
+                widget.bind("<Leave>", lambda _e, k=key: self._nav_hover(k, False))
+            item.bind("<Return>", lambda _e, k=key: self.show_tab(k))
+            item.bind("<space>", lambda _e, k=key: self.show_tab(k))
+
+        footer = tk.Frame(sidebar, bg=SIDEBAR_BG)
+        footer.grid(row=3, column=0, sticky="ew", padx=22, pady=(12, 18))
+        tk.Frame(footer, bg="#24344A", height=1).pack(fill="x", pady=(0, 12))
+        settings = self.db.get_settings()
+        self.sidebar_workshop = label(
+            footer, settings.get("workshop_name") or "Minha oficina",
+            size=10, bold=True, fg="#E6EDF5", bg=SIDEBAR_BG, wraplength=186)
+        self.sidebar_workshop.pack(anchor="w")
+        label(footer, f"Versão {__version__} · 100% offline", size=9,
+              fg=SIDEBAR_MUTED, bg=SIDEBAR_BG).pack(anchor="w", pady=(2, 0))
+
+    def _nav_paint(self, key, state):
+        item, bar, icon, text = self.nav_items[key]
+        if state == "active":
+            bg, fg, icon_color, bold = SIDEBAR_ACTIVE, "#FFFFFF", ACCENT, True
+            bar_bg = ACCENT
+        elif state == "hover":
+            bg, fg, icon_color, bold = SIDEBAR_HOVER, "#E6EDF5", "#D7E2EE", False
+            bar_bg = bg
+        else:
+            bg, fg, icon_color, bold = SIDEBAR_BG, SIDEBAR_TEXT, "#93A5BB", False
+            bar_bg = bg
+        item.configure(bg=bg, highlightbackground=bg)
+        bar.configure(bg=bar_bg)
+        icon.configure(bg=bg)
+        text.configure(bg=bg, fg=fg, font=F(10, bold=bold))
+        icon.delete("all")
+        NAV_ICONS[key](icon, icon_color)
+
+    def _nav_hover(self, key, entering):
+        if key == self.current_page:
+            return
+        self._nav_paint(key, "hover" if entering else "idle")
+
+    def _build_topbar(self, content):
+        topbar = tk.Frame(content, bg=CARD_BG)
+        topbar.grid(row=0, column=0, sticky="ew")
+        inner = tk.Frame(topbar, bg=CARD_BG)
+        inner.pack(fill="x", padx=20, pady=9)
+        titles = tk.Frame(inner, bg=CARD_BG)
+        titles.pack(side="left")
+        self.page_title = label(titles, "", size=15, bold=True)
+        self.page_title.pack(anchor="w")
+        self.page_subtitle = label(titles, "", size=9, fg=TEXT_MUTED)
+        self.page_subtitle.pack(anchor="w", pady=(1, 0))
+        search_box = tk.Frame(inner, bg=CARD_BG)
+        search_box.pack(side="right")
+        self.search_var = tk.StringVar()
+        self.search_field = EntryField(
+            search_box, textvariable=self.search_var, width=32,
+            placeholder="Buscar cliente, placa ou OS…")
+        self.search_field.pack(side="left")
+        self.search_field.bind_return(self.global_search)
+        ttk.Button(search_box, text="Buscar", style="Secondary.TButton",
+                   command=self.global_search).pack(side="left", padx=(8, 0))
+        self.refresh_button = ttk.Button(
+            search_box, text="Atualizar", style="Secondary.TButton",
+            command=self.refresh_all)
+        self.refresh_button.pack(side="left", padx=(8, 0))
+        tk.Frame(topbar, bg=BORDER, height=1).pack(fill="x")
+        self.root.bind("<Configure>", self._on_root_configure)
+
+    def _on_root_configure(self, event):
+        if event.widget is self.root:
+            wide = event.width >= 1200
+            self.search_field.set_width(32 if wide else 20)
+            self.search_field.set_placeholder(
+                "Buscar cliente, placa ou OS…" if wide else "Cliente, placa ou OS")
+            if hasattr(self, "dash_stock_text"):
+                self.dash_stock_text.configure(wraplength=900 if wide else 590)
+            if wide and not self.refresh_button.winfo_ismapped():
+                self.refresh_button.pack(side="left", padx=(8, 0))
+            elif not wide and self.refresh_button.winfo_ismapped():
+                self.refresh_button.pack_forget()
 
     # ---------- utilidades de UI ----------
     def run(self):
         self.root.mainloop()
 
     def show_tab(self, key):
-        self.notebook.select(self.tabs[key])
+        self.current_page = key
+        self.tabs[key].tkraise()
+        for page_key, _nav, title in PAGES:
+            self._nav_paint(page_key, "active" if page_key == key else "idle")
+            if page_key == key:
+                self.page_title.configure(text=title)
+        if key == "painel":
+            today = date.today()
+            self.page_subtitle.configure(
+                text=f"Hoje, {WEEKDAYS_FULL[today.weekday()]} · {today.day} de "
+                     f"{MONTHS[today.month - 1]} de {today.year} — o resumo da oficina")
+        else:
+            self.page_subtitle.configure(text=PAGE_SUBTITLES.get(key, ""))
+        self.refresh_all()
+        if key == "relatorios":
+            self.refresh_reports()
 
     def guard(self, func):
         """Executa ação mostrando erros de validação em mensagem clara."""
@@ -149,8 +790,8 @@ class App:
         vehicles = self.db.list_vehicles(client_id)
         labels = {}
         for v in vehicles:
-            label = f"{v['plate']} — {v['brand']} {v['model']} ({v['client_name']})"
-            labels[label] = v["id"]
+            label_text = f"{v['plate']} — {v['brand']} {v['model']} ({v['client_name']})"
+            labels[label_text] = v["id"]
         return vehicles, labels
 
     def refresh_all(self):
@@ -163,38 +804,36 @@ class App:
         self.refresh_parts()
         self.refresh_finance()
 
-    def _build_header(self):
-        header = ttk.Frame(self.root)
-        header.pack(fill="x", padx=8, pady=(8, 0))
-        settings = self.db.get_settings()
-        self.header_title = ttk.Label(
-            header, text=f"C4 Auto Center — {settings.get('workshop_name', '')}",
-            font=("TkDefaultFont", 14, "bold"))
-        self.header_title.pack(side="left")
-        ttk.Label(header, text="Busca global (cliente, placa ou OS):").pack(
-            side="left", padx=(24, 4))
-        self.search_var = tk.StringVar()
-        entry = ttk.Entry(header, textvariable=self.search_var, width=32)
-        entry.pack(side="left")
-        entry.bind("<Return>", lambda _e: self.global_search())
-        ttk.Button(header, text="Buscar", command=self.global_search).pack(side="left", padx=4)
-        ttk.Button(header, text="Atualizar", command=self.refresh_all).pack(side="left")
-
     def global_search(self):
-        term = self.search_var.get().strip()
+        term = self.search_field.value()
         if not term:
             return
         results = self.db.global_search(term)
         dialog = tk.Toplevel(self.root)
         dialog.title(f"Resultados para '{term}'")
-        dialog.geometry("560x360")
+        dialog.configure(bg=CARD_BG)
+        dialog.geometry("580x420")
+        dialog.transient(self.root)
+        body = tk.Frame(dialog, bg=CARD_BG)
+        body.pack(fill="both", expand=True, padx=20, pady=16)
+        label(body, f"Resultados para “{term}”", size=13, bold=True).pack(anchor="w")
+        label(body, f"{len(results)} resultado(s) — clique duas vezes para abrir",
+              size=9, fg=TEXT_MUTED).pack(anchor="w", pady=(2, 12))
         if not results:
-            ttk.Label(dialog, text="Nada encontrado.").pack(padx=16, pady=16)
+            label(body, "Nada encontrado. Verifique o nome, a placa ou o número da OS.",
+                  fg=TEXT_SECONDARY).pack(anchor="w", pady=8)
+            ttk.Button(body, text="Fechar", style="Secondary.TButton",
+                       command=dialog.destroy).pack(anchor="e", pady=(16, 0))
+            center_window(dialog, self.root)
             return
-        listbox = tk.Listbox(dialog, width=80, height=16)
-        listbox.pack(fill="both", expand=True, padx=10, pady=10)
+        listbox = tk.Listbox(body, font=F(10), bg=CARD_BG, fg=TEXT, bd=0,
+                             relief="flat", activestyle="none",
+                             selectbackground=SELECT_BG, selectforeground=TEXT,
+                             highlightthickness=1, highlightbackground=BORDER,
+                             highlightcolor=BORDER)
+        listbox.pack(fill="both", expand=True)
         for result in results:
-            listbox.insert("end", f"[{result['kind']}] {result['label']}")
+            listbox.insert("end", f"  [{result['kind']}]  {result['label']}")
 
         def open_result(_event=None):
             index = listbox.curselection()
@@ -211,105 +850,212 @@ class App:
                     self._select_client(result["id"])
 
         listbox.bind("<Double-Button-1>", open_result)
-        ttk.Button(dialog, text="Abrir selecionado", command=open_result).pack(pady=6)
+        listbox.bind("<Return>", open_result)
+        buttons = tk.Frame(body, bg=CARD_BG)
+        buttons.pack(fill="x", pady=(14, 0))
+        ttk.Button(buttons, text="Fechar", style="Secondary.TButton",
+                   command=dialog.destroy).pack(side="right")
+        ttk.Button(buttons, text="Abrir selecionado", style="Primary.TButton",
+                   command=open_result).pack(side="right", padx=(0, 8))
+        center_window(dialog, self.root)
+        listbox.focus_set()
 
     # ---------- painel do dia ----------
+    def _kpi_card(self, parent, title, color):
+        box = card(parent)
+        tk.Frame(box, bg=color, width=4).pack(side="left", fill="y")
+        inner = tk.Frame(box, bg=CARD_BG)
+        inner.pack(side="left", fill="both", expand=True, padx=14, pady=9)
+        label(inner, title, size=9, bold=True, fg=TEXT_MUTED).pack(anchor="w")
+        value = label(inner, "—", size=20, bold=True)
+        value.pack(anchor="w", pady=(2, 0))
+        caption = label(inner, "", size=9, fg=TEXT_SECONDARY)
+        caption.pack(anchor="w")
+        return box, value, caption
+
     def _build_dashboard(self):
         frame = self.tabs["painel"]
-        cards = ttk.Frame(frame)
-        cards.pack(fill="x", padx=8, pady=8)
+        cards = tk.Frame(frame, bg=CONTENT_BG)
+        cards.pack(fill="x")
         self.dash_labels = {}
-        for key, title in [
-            ("appointments", "Agendamentos hoje"),
-            ("orders", "Veículos na oficina (OS abertas)"),
-            ("quotes", "Orçamentos aguardando"),
-            ("revenue", "Faturamento recebido no mês"),
-        ]:
-            box = ttk.LabelFrame(cards, text=title)
-            box.pack(side="left", fill="x", expand=True, padx=4)
-            label = ttk.Label(box, text="—", font=("TkDefaultFont", 16, "bold"))
-            label.pack(padx=10, pady=8)
-            self.dash_labels[key] = label
-        ttk.Label(frame, text="Agenda de hoje", font=("TkDefaultFont", 11, "bold")).pack(
-            anchor="w", padx=8)
-        holder = ttk.Frame(frame)
-        holder.pack(fill="both", expand=True, padx=8, pady=4)
-        self.dash_agenda = make_tree(
-            holder, ["Hora", "Cliente", "Placa", "Serviço", "Responsável", "Status"],
-            [70, 220, 110, 240, 140, 140], height=7)
-        ttk.Label(frame, text="Ordens de serviço abertas",
-                  font=("TkDefaultFont", 11, "bold")).pack(anchor="w", padx=8)
-        holder2 = ttk.Frame(frame)
-        holder2.pack(fill="both", expand=True, padx=8, pady=4)
-        self.dash_orders = make_tree(
-            holder2, ["OS", "Cliente", "Placa", "Status", "Mecânico", "Total"],
-            [70, 240, 110, 180, 140, 120], height=7)
-        self.dash_stock = ttk.Label(frame, text="")
-        self.dash_stock.pack(anchor="w", padx=8, pady=4)
+        self.dash_captions = {}
+        for col, (key, title, color) in enumerate([
+                ("appointments", "AGENDAMENTOS HOJE", "#2563EB"),
+                ("orders", "VEÍCULOS NA OFICINA", ACCENT),
+                ("quotes", "ORÇAMENTOS", "#7C3AED"),
+                ("revenue", "FATURAMENTO DO MÊS", "#16A34A")]):
+            box, value, caption = self._kpi_card(cards, title, color)
+            box.grid(row=0, column=col, sticky="nsew",
+                     padx=(0 if col == 0 else 6, 0 if col == 3 else 6))
+            cards.columnconfigure(col, weight=1, uniform="kpi")
+            self.dash_labels[key] = value
+            self.dash_captions[key] = caption
+
+        self.dash_stock = tk.Frame(frame, bg="#FFFBEB", highlightthickness=1,
+                                   highlightbackground="#F2C94C",
+                                   highlightcolor="#F2C94C")
+        self.dash_stock_text = label(self.dash_stock, "", size=10, fg="#92400E",
+                                     bg="#FFFBEB")
+        self.dash_stock_text.pack(side="left", padx=14, pady=9)
+        ttk.Button(self.dash_stock, text="Ver peças", style="SmallSecondary.TButton",
+                   command=lambda: self.show_tab("pecas")).pack(
+                       side="right", padx=10, pady=6)
+
+        agenda_card = card(frame)
+        self.dash_agenda_card = agenda_card
+        agenda_card.pack(fill="x", pady=(14, 0))
+        header = card_header(agenda_card, "Agenda de hoje")
+        self.dash_agenda_count = label(header, "", size=9, fg=TEXT_MUTED)
+        self.dash_agenda_count.pack(side="left", padx=(8, 0), pady=(3, 0))
+        ttk.Button(header, text="Ver agenda", style="SmallSecondary.TButton",
+                   command=lambda: self.show_tab("agenda")).pack(side="right")
+        holder = tk.Frame(agenda_card, bg=CARD_BG)
+        holder.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        self.dash_agenda = make_tree(holder, [
+            ("Hora", 60, "center"), ("Cliente", 190, "w"),
+            ("Placa", 100, "center"), ("Serviço", 300, "w", True),
+            ("Responsável", 116, "w"), ("Status", 122, "center")], height=4)
+        self.dash_agenda.bind("<Double-Button-1>",
+                              lambda _e: self.show_tab("agenda"))
+
+        orders_card = card(frame)
+        orders_card.pack(fill="both", expand=True, pady=(14, 0))
+        header = card_header(orders_card, "Ordens de serviço abertas")
+        self.dash_orders_count = label(header, "", size=9, fg=TEXT_MUTED)
+        self.dash_orders_count.pack(side="left", padx=(8, 0), pady=(3, 0))
+        ttk.Button(header, text="Ver kanban", style="SmallSecondary.TButton",
+                   command=lambda: self.show_tab("os")).pack(side="right")
+        holder = tk.Frame(orders_card, bg=CARD_BG)
+        holder.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        self.dash_orders = make_tree(holder, [
+            ("OS", 60, "center"), ("Cliente", 260, "w", True),
+            ("Placa", 110, "center"), ("Status", 176, "center"),
+            ("Mecânico", 150, "w"), ("Total", 130, "e")], height=5)
+        self.dash_orders.bind(
+            "<Double-Button-1>",
+            lambda _e: selected_id(self.dash_orders) and
+            self.os_detail(selected_id(self.dash_orders)))
 
     def refresh_dashboard(self):
         data = self.db.dashboard()
         self.dash_labels["appointments"].config(text=str(data["appointments_count"]))
+        today_appts = data["appointments_today"]
+        self.dash_captions["appointments"].config(
+            text=f"primeiro às {today_appts[0]['time']}" if today_appts
+            else "nenhum horário hoje")
         self.dash_labels["orders"].config(text=str(data["open_orders_count"]))
+        self.dash_captions["orders"].config(
+            text=f"{data['delivered_month']} entregue(s) no mês")
         self.dash_labels["quotes"].config(text=str(data["pending_quotes_count"]))
+        pending_total = sum(q["total_cents"] for q in data["pending_quotes"])
+        self.dash_captions["quotes"].config(
+            text=f"aguardando · {format_brl(pending_total)}"
+            if data["pending_quotes"] else "nenhuma proposta pendente")
         self.dash_labels["revenue"].config(text=format_brl(data["revenue_month_cents"]))
+        self.dash_captions["revenue"].config(
+            text=f"recebido em {MONTHS[date.today().month - 1]}")
         self.dash_agenda.delete(*self.dash_agenda.get_children())
-        for appt in data["appointments_today"]:
-            self.dash_agenda.insert("", "end", iid=str(appt["id"]), values=(
+        for appt in today_appts:
+            add_row(self.dash_agenda, str(appt["id"]), (
                 appt["time"], appt["client_name"], appt["plate"] or "—",
                 appt["service_name"] or "—", appt["responsible"] or "—",
-                appt["status_label"]))
+                appt["status_label"]), status=appt["status"])
+        set_empty(self.dash_agenda,
+                  None if today_appts else "Nenhum agendamento para hoje.")
+        self.dash_agenda_count.config(text=f"{len(today_appts)} agendamento(s)")
         self.dash_orders.delete(*self.dash_orders.get_children())
         for order in data["open_orders"]:
-            self.dash_orders.insert("", "end", iid=str(order["id"]), values=(
+            add_row(self.dash_orders, str(order["id"]), (
                 f"#{order['id']}", order["client_name"], order["plate"] or "—",
                 order["status_label"], order["mechanic"] or "—",
-                format_brl(order["total_cents"])))
+                format_brl(order["total_cents"])), status=order["status"])
+        set_empty(self.dash_orders,
+                  None if data["open_orders"] else "Nenhuma OS aberta no momento.")
+        self.dash_orders_count.config(text=f"{len(data['open_orders'])} OS aberta(s)")
         if data["low_stock"]:
-            names = ", ".join(f"{p['name']} ({p['stock']})" for p in data["low_stock"])
-            self.dash_stock.config(text=f"Estoque baixo: {names}")
+            names = ", ".join(f"{p['name']} ({p['stock']} un.)"
+                              for p in data["low_stock"])
+            self.dash_stock_text.config(text=f"Estoque baixo: {names}")
+            if not self.dash_stock.winfo_ismapped():
+                self.dash_stock.pack(fill="x", pady=(14, 0),
+                                     before=self.dash_agenda_card)
         else:
-            self.dash_stock.config(text="")
+            self.dash_stock.pack_forget()
 
     # ---------- agenda (calendário semana/mês) ----------
     def _build_agenda(self):
         frame = self.tabs["agenda"]
-        toolbar = ttk.Frame(frame)
-        toolbar.pack(fill="x", padx=8, pady=8)
+        toolbar = tk.Frame(frame, bg=CONTENT_BG)
+        toolbar.pack(fill="x")
         self.agenda_mode_var = tk.StringVar(value="semana")
-        ttk.Radiobutton(toolbar, text="Semana", value="semana",
-                        variable=self.agenda_mode_var,
-                        command=self._agenda_mode_changed).pack(side="left")
-        ttk.Radiobutton(toolbar, text="Mês", value="mes",
-                        variable=self.agenda_mode_var,
-                        command=self._agenda_mode_changed).pack(side="left", padx=4)
-        ttk.Button(toolbar, text="◀ Anterior", command=lambda: self._agenda_move(-1)).pack(
-            side="left", padx=(16, 4))
-        ttk.Button(toolbar, text="Hoje", command=self._agenda_today).pack(side="left")
-        ttk.Button(toolbar, text="Próximo ▶", command=lambda: self._agenda_move(1)).pack(
-            side="left", padx=4)
-        self.agenda_title = ttk.Label(toolbar, text="", font=("TkDefaultFont", 12, "bold"))
+        segmented = tk.Frame(toolbar, bg=CARD_BG, highlightthickness=1,
+                             highlightbackground=BORDER_STRONG,
+                             highlightcolor=BORDER_STRONG)
+        segmented.pack(side="left")
+        self.agenda_segment_buttons = {}
+        for mode, text in (("semana", "Semana"), ("mes", "Mês")):
+            button = tk.Button(
+                segmented, text=text, font=F(10, bold=True), bd=0, relief="flat",
+                padx=16, pady=6, cursor="hand2",
+                command=lambda m=mode: self._agenda_set_mode(m))
+            button.pack(side="left")
+            self.agenda_segment_buttons[mode] = button
+        ttk.Button(toolbar, text="◀  Anterior", style="SmallSecondary.TButton",
+                   command=lambda: self._agenda_move(-1)).pack(side="left",
+                                                               padx=(14, 6))
+        ttk.Button(toolbar, text="Hoje", style="SmallSecondary.TButton",
+                   command=self._agenda_today).pack(side="left")
+        ttk.Button(toolbar, text="Próximo  ▶", style="SmallSecondary.TButton",
+                   command=lambda: self._agenda_move(1)).pack(side="left", padx=6)
+        ttk.Button(toolbar, text="Novo agendamento", style="Primary.TButton",
+                   command=self.new_appointment).pack(side="right")
+        self.agenda_title = label(toolbar, "", size=12, bold=True, bg=CONTENT_BG)
         self.agenda_title.pack(side="left", padx=16)
-        ttk.Button(toolbar, text="Novo agendamento", command=self.new_appointment).pack(
-            side="right")
-        self.calendar_frame = ttk.Frame(frame)
-        self.calendar_frame.pack(fill="x", padx=8)
-        self.agenda_day_label = ttk.Label(frame, text="", font=("TkDefaultFont", 11, "bold"))
-        self.agenda_day_label.pack(anchor="w", padx=8, pady=(10, 2))
-        holder = ttk.Frame(frame)
-        holder.pack(fill="both", expand=True, padx=8, pady=4)
-        self.agenda_tree = make_tree(
-            holder, ["Hora", "Cliente", "Placa", "Serviço", "Duração", "Responsável", "Status"],
-            [70, 220, 110, 240, 80, 140, 140], height=8)
-        actions = ttk.Frame(frame)
-        actions.pack(fill="x", padx=8, pady=6)
-        ttk.Button(actions, text="Check-in (gera OS)", command=self.checkin_selected).pack(
-            side="left", padx=4)
-        ttk.Button(actions, text="Cancelar agendamento",
-                   command=self.cancel_selected_appointment).pack(side="left", padx=4)
+        self._paint_segmented()
+
+        calendar_card = card(frame)
+        self.calendar_card = calendar_card
+        calendar_card.pack(fill="x", pady=(14, 0))
+        self.calendar_frame = tk.Frame(calendar_card, bg=CARD_BG)
+        self.calendar_frame.pack(fill="both", expand=True, padx=12, pady=10)
+
+        day_card = card(frame)
+        self.agenda_day_card = day_card
+        day_card.pack(fill="both", expand=True, pady=(14, 0))
+        header = card_header(day_card, "Horários do dia")
+        self.agenda_day_label = label(header, "", size=9, fg=TEXT_MUTED)
+        self.agenda_day_label.pack(side="left", padx=(8, 0), pady=(3, 0))
+        ttk.Button(header, text="Cancelar agendamento",
+                   style="SmallDanger.TButton",
+                   command=self.cancel_selected_appointment).pack(side="right")
+        ttk.Button(header, text="Check-in (gera OS)", style="SmallPrimary.TButton",
+                   command=self.checkin_selected).pack(side="right", padx=(0, 8))
+        holder = tk.Frame(day_card, bg=CARD_BG)
+        holder.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        self.agenda_tree = make_tree(holder, [
+            ("Hora", 60, "center"), ("Cliente", 180, "w"),
+            ("Placa", 100, "center"), ("Serviço", 280, "w", True),
+            ("Duração", 80, "center"), ("Responsável", 116, "w"),
+            ("Status", 122, "center")], height=4)
+
+    def _paint_segmented(self):
+        for mode, button in self.agenda_segment_buttons.items():
+            if mode == self.agenda_mode:
+                button.configure(bg=HEADING_BG, fg="#FFFFFF",
+                                 activebackground=HEADING_HOVER,
+                                 activeforeground="#FFFFFF")
+            else:
+                button.configure(bg=CARD_BG, fg=TEXT_SECONDARY,
+                                 activebackground="#EDF1F6",
+                                 activeforeground=TEXT)
+
+    def _agenda_set_mode(self, mode):
+        self.agenda_mode_var.set(mode)
+        self._agenda_mode_changed()
 
     def _agenda_mode_changed(self):
         self.agenda_mode = self.agenda_mode_var.get()
+        self._paint_segmented()
         self.refresh_agenda()
 
     def _agenda_move(self, direction):
@@ -343,54 +1089,170 @@ class App:
             anchor = self.agenda_anchor.replace(day=1)
             first, last = month_bounds(anchor.isoformat())
             appointments = self.db.list_appointments(first, last)
-            self.agenda_title.config(
-                text=f"{MONTHS[anchor.month - 1].capitalize()} de {anchor.year}")
+            if self.root.winfo_width() >= 1200:
+                title = f"{MONTHS[anchor.month - 1].capitalize()} de {anchor.year}"
+            else:
+                title = f"{MONTHS[anchor.month - 1].capitalize()}/{anchor.year}"
+            self.agenda_title.config(text=title)
             weeks = calendar_module.Calendar(firstweekday=0).monthdatescalendar(
                 anchor.year, anchor.month)
         else:
             monday = self.agenda_anchor - timedelta(days=self.agenda_anchor.weekday())
             sunday = monday + timedelta(days=6)
-            appointments = self.db.list_appointments(monday.isoformat(), sunday.isoformat())
-            self.agenda_title.config(
-                text=f"Semana de {format_date_br(monday.isoformat())}"
-                     f" a {format_date_br(sunday.isoformat())}")
+            appointments = self.db.list_appointments(monday.isoformat(),
+                                                     sunday.isoformat())
+            if monday.month == sunday.month:
+                if self.root.winfo_width() >= 1200:
+                    title = (f"{monday.day}–{sunday.day} de "
+                             f"{MONTHS[monday.month - 1]} de {monday.year}")
+                else:
+                    title = (f"{monday.day}–{sunday.day} "
+                             f"{MONTHS[monday.month - 1][:3]} {monday.year}")
+            else:
+                title = (f"{format_date_br(monday.isoformat())} a "
+                         f"{format_date_br(sunday.isoformat())}")
+            self.agenda_title.config(text=title)
             weeks = [[monday + timedelta(days=i) for i in range(7)]]
-        counts = {}
+        by_day = {}
         for appt in appointments:
             if appt["status"] != "cancelado":
-                counts[appt["date"]] = counts.get(appt["date"], 0) + 1
+                by_day.setdefault(appt["date"], []).append(appt)
         for col, name in enumerate(WEEKDAYS):
-            ttk.Label(self.calendar_frame, text=name,
-                      font=("TkDefaultFont", 10, "bold")).grid(row=0, column=col, padx=2)
-            self.calendar_frame.columnconfigure(col, weight=1)
+            label(self.calendar_frame, name.upper(), size=9, bold=True,
+                  fg=TEXT_MUTED, anchor="center").grid(row=0, column=col,
+                                                       pady=(0, 6))
+            self.calendar_frame.columnconfigure(col, weight=1, uniform="cal")
+        month_mode = self.agenda_mode == "mes"
+        for row_index in range(1, 7):
+            self.calendar_frame.rowconfigure(row_index, weight=0, minsize=0)
+        self.calendar_card.pack_configure(fill="both", expand=month_mode)
+        self.agenda_day_card.pack_configure(fill="both", expand=not month_mode)
         for row, week in enumerate(weeks, start=1):
+            self.calendar_frame.rowconfigure(
+                row, weight=1, minsize=60 if month_mode else 170)
             for col, day in enumerate(week):
-                count = counts.get(day.isoformat(), 0)
-                text = f"{day.day}" + (f"\n{count} agend." if count else "")
-                if day == today:
-                    text += "\n(hoje)"
-                style = "Accent.TButton" if day == self.selected_day else "TButton"
-                try:
-                    button = ttk.Button(self.calendar_frame, text=text, style=style,
-                                        command=lambda d=day: self._select_day(d))
-                except tk.TclError:
-                    button = ttk.Button(self.calendar_frame, text=text,
-                                        command=lambda d=day: self._select_day(d))
-                button.grid(row=row, column=col, sticky="nsew", padx=2, pady=2, ipady=6)
+                self._calendar_cell(row, col, day, by_day.get(day.isoformat(), []),
+                                    today, month_mode)
         self.agenda_day_label.config(
-            text=f"Horários de {format_date_br(self.selected_day.isoformat())}")
+            text=f"{WEEKDAYS_FULL[self.selected_day.weekday()]}, "
+                 f"{format_date_br(self.selected_day.isoformat())}")
         self.agenda_tree.delete(*self.agenda_tree.get_children())
         day_iso = self.selected_day.isoformat()
-        for appt in self.db.list_appointments(day_iso, day_iso):
-            self.agenda_tree.insert("", "end", iid=str(appt["id"]), values=(
+        day_appointments = self.db.list_appointments(day_iso, day_iso)
+        for appt in day_appointments:
+            add_row(self.agenda_tree, str(appt["id"]), (
                 appt["time"], appt["client_name"], appt["plate"] or "—",
                 appt["service_name"] or "—", f"{appt['duration_min']} min",
-                appt["responsible"] or "—", appt["status_label"]))
+                appt["responsible"] or "—", appt["status_label"]),
+                status=appt["status"])
+        set_empty(self.agenda_tree,
+                  None if day_appointments
+                  else "Nenhum agendamento neste dia. Clique duas vezes no dia "
+                       "para agendar.")
+
+    def _calendar_cell(self, row, col, day, appointments, today, month_mode):
+        in_month = (not month_mode) or day.month == self.agenda_anchor.month
+        selected = day == self.selected_day
+        if selected:
+            bg, border, border_width = ACCENT_TINT, ACCENT, 2
+        elif not in_month:
+            bg, border, border_width = "#F8FAFC", BORDER, 1
+        else:
+            bg, border, border_width = CARD_BG, BORDER, 1
+        cell = tk.Frame(self.calendar_frame, bg=bg, cursor="hand2",
+                        highlightthickness=border_width,
+                        highlightbackground=border, highlightcolor=border)
+        cell.grid(row=row, column=col, sticky="nsew", padx=3, pady=3)
+        widgets = [cell]
+        top = tk.Frame(cell, bg=bg)
+        top.pack(fill="x", padx=7, pady=(5, 1))
+        widgets.append(top)
+        if day == today:
+            number = tk.Label(top, text=str(day.day), font=F(10, bold=True),
+                              fg="#FFFFFF", bg=ACCENT, padx=7, pady=1)
+            number.pack(side="left")
+            tag = label(top, "hoje", size=9, bold=True, fg=ACCENT, bg=bg)
+            tag.pack(side="left", padx=(6, 0))
+            widgets += [number, tag]
+        else:
+            number = label(top, str(day.day), size=10 if month_mode else 13,
+                           bold=True, bg=bg,
+                           fg=TEXT if in_month else TEXT_MUTED)
+            number.pack(side="left")
+            widgets.append(number)
+        if appointments:
+            count = label(top, f"{len(appointments)}", size=9, bold=True,
+                          fg=TEXT_MUTED, bg=bg)
+            count.pack(side="right", pady=(2, 0))
+            widgets.append(count)
+        if month_mode:
+            # no máximo 2 linhas: 2 agendamentos, ou 1 + "+N agendamento(s)"
+            max_events = 2 if len(appointments) <= 2 else 1
+        else:
+            max_events = 4
+        for appt in appointments[:max_events]:
+            fg, tint, _strong = STATUS_STYLES.get(
+                appt["status"], (TEXT_SECONDARY, "#EEF2F7", TEXT_MUTED))
+            if not in_month:
+                fg, tint = TEXT_MUTED, "#EEF2F7"
+            parts = appt["client_name"].split()
+            short_name = parts[0]
+            if len(parts) > 1 and self.root.winfo_width() >= 1200:
+                short_name += f" {parts[-1][0]}."
+            pill = tk.Label(cell, text=f"{appt['time']}  {short_name}", font=F(9),
+                            fg=fg, bg=tint, anchor="w", padx=4, pady=1)
+            pill.pack(fill="x", padx=6, pady=(0, 2))
+            widgets.append(pill)
+            if not month_mode and appt.get("service_name"):
+                service_text = appt["service_name"]
+                if len(service_text) > 16:
+                    service_text = service_text[:15] + "…"
+                service = label(cell, service_text, size=9, fg=TEXT_MUTED, bg=bg)
+                service.pack(fill="x", padx=12, pady=(0, 4))
+                widgets.append(service)
+        extra = len(appointments) - max_events
+        if extra > 0:
+            more = label(cell, f"+{extra} mais", size=9, italic=True,
+                         fg=TEXT_MUTED, bg=bg)
+            more.pack(anchor="w", padx=8)
+            widgets.append(more)
+
+        def on_click(_event=None, d=day):
+            self._select_day(d)
+
+        def on_double(_event=None, d=day):
+            self._select_day(d)
+            self.new_appointment()
+
+        def on_enter(_event=None):
+            if not selected:
+                hover_bg = "#F2F6FA" if in_month else "#EFF3F8"
+                cell.configure(bg=hover_bg)
+                top.configure(bg=hover_bg)
+                for widget in widgets:
+                    if isinstance(widget, tk.Label) and widget.cget("bg") == bg:
+                        widget.configure(bg=hover_bg)
+
+        def on_leave(_event=None):
+            if not selected:
+                cell.configure(bg=bg)
+                top.configure(bg=bg)
+                for widget in widgets:
+                    if isinstance(widget, tk.Label) and widget.cget("bg") != bg \
+                            and widget.cget("bg") in ("#F2F6FA", "#EFF3F8"):
+                        widget.configure(bg=bg)
+
+        for widget in widgets:
+            widget.bind("<Button-1>", on_click)
+            widget.bind("<Double-Button-1>", on_double)
+            widget.bind("<Enter>", on_enter)
+            widget.bind("<Leave>", on_leave)
 
     def new_appointment(self):
         clients, client_map = self.client_options()
         if not clients:
-            messagebox.showinfo("Agenda", "Cadastre um cliente primeiro.", parent=self.root)
+            messagebox.showinfo("Agenda", "Cadastre um cliente primeiro.",
+                                parent=self.root)
             self.show_tab("clientes")
             return
         _vehicles, vehicle_map = self.vehicle_options()
@@ -445,90 +1307,212 @@ class App:
         appt_id = selected_id(self.agenda_tree)
         if not appt_id:
             return
-        if messagebox.askyesno("Agenda", "Cancelar este agendamento?", parent=self.root):
+        if messagebox.askyesno("Agenda", "Cancelar este agendamento?",
+                               parent=self.root):
             self.db.cancel_appointment(appt_id)
             self.refresh_all()
 
     # ---------- ordens de serviço (kanban) ----------
     def _build_kanban(self):
         frame = self.tabs["os"]
-        toolbar = ttk.Frame(frame)
-        toolbar.pack(fill="x", padx=8, pady=8)
-        ttk.Label(toolbar, text="Arraste o cartão ou use ◀ ▶ para mudar de coluna.",
-                  font=("TkDefaultFont", 10, "italic")).pack(side="left")
-        ttk.Button(toolbar, text="Nova ordem de serviço", command=self.new_service_order).pack(
-            side="right")
-        board = ttk.Frame(frame)
-        board.pack(fill="both", expand=True, padx=8, pady=4)
+        toolbar = tk.Frame(frame, bg=CONTENT_BG)
+        toolbar.pack(fill="x")
+        self.kanban_summary = label(toolbar, "", size=10, fg=TEXT_SECONDARY,
+                                    bg=CONTENT_BG)
+        self.kanban_summary.pack(side="left", pady=6)
+        ttk.Button(toolbar, text="Nova ordem de serviço", style="Primary.TButton",
+                   command=self.new_service_order).pack(side="right")
+        board = tk.Frame(frame, bg=CONTENT_BG)
+        board.pack(fill="both", expand=True, pady=(14, 0))
+        board.rowconfigure(0, weight=1)
         self.kanban_columns = {}
+        self.kanban_counts = {}
         for col, status in enumerate(OS_COLUMNS):
-            column = ttk.LabelFrame(board, text=OS_STATUS_LABELS[status])
-            column.grid(row=0, column=col, sticky="nsew", padx=4)
-            board.columnconfigure(col, weight=1)
-            board.rowconfigure(0, weight=1)
-            canvas = tk.Canvas(column, highlightthickness=0)
+            _fg, _tint, strong = STATUS_STYLES[status]
+            column = tk.Frame(board, bg="#E7ECF2", highlightthickness=1,
+                              highlightbackground=BORDER, highlightcolor=BORDER)
+            column.grid(row=0, column=col, sticky="nsew",
+                        padx=(0 if col == 0 else 6, 0 if col == 3 else 6))
+            board.columnconfigure(col, weight=1, uniform="kanban")
+            header = tk.Frame(column, bg=strong)
+            header.pack(fill="x")
+            label(header, OS_STATUS_LABELS[status], size=10, bold=True,
+                  fg="#FFFFFF", bg=strong).pack(side="left", padx=10, pady=9)
+            count = tk.Label(header, text="0", font=F(10, bold=True), fg=strong,
+                             bg="#FFFFFF", padx=8, pady=1)
+            count.pack(side="right", padx=10, pady=8)
+            self.kanban_counts[status] = count
+            canvas = tk.Canvas(column, highlightthickness=0, bg="#E7ECF2")
             scroll = ttk.Scrollbar(column, orient="vertical", command=canvas.yview)
-            inner = ttk.Frame(canvas)
+            inner = tk.Frame(canvas, bg="#E7ECF2")
+            window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
             inner.bind("<Configure>",
                        lambda _e, c=canvas: c.configure(scrollregion=c.bbox("all")))
-            canvas.create_window((0, 0), window=inner, anchor="nw")
+            canvas.bind("<Configure>",
+                        lambda e, c=canvas, w=window_id: c.itemconfig(w, width=e.width))
             canvas.configure(yscrollcommand=scroll.set)
             canvas.pack(side="left", fill="both", expand=True)
             scroll.pack(side="right", fill="y")
-            self.kanban_columns[status] = (column, inner)
+            self._bind_wheel(canvas)
+            self.kanban_columns[status] = (column, inner, canvas)
+
+    def _bind_wheel(self, canvas):
+        def on_wheel(event):
+            if getattr(event, "num", None) == 4:
+                canvas.yview_scroll(-1, "units")
+            elif getattr(event, "num", None) == 5:
+                canvas.yview_scroll(1, "units")
+            elif getattr(event, "delta", 0):
+                canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+        def on_enter(_event):
+            canvas.bind_all("<MouseWheel>", on_wheel)
+            canvas.bind_all("<Button-4>", on_wheel)
+            canvas.bind_all("<Button-5>", on_wheel)
+
+        def on_leave(_event):
+            x, y = canvas.winfo_pointerxy()
+            if not (canvas.winfo_rootx() <= x < canvas.winfo_rootx() + canvas.winfo_width()
+                    and canvas.winfo_rooty() <= y
+                    < canvas.winfo_rooty() + canvas.winfo_height()):
+                canvas.unbind_all("<MouseWheel>")
+                canvas.unbind_all("<Button-4>")
+                canvas.unbind_all("<Button-5>")
+
+        canvas.bind("<Enter>", on_enter)
+        canvas.bind("<Leave>", on_leave)
 
     def refresh_kanban(self):
         orders = self.db.list_service_orders()
-        for status, (_column, inner) in self.kanban_columns.items():
+        open_orders = [o for o in orders if o["status"] in OS_COLUMNS]
+        ready = sum(1 for o in open_orders if o["status"] == "pronto")
+        self.kanban_summary.config(
+            text=f"{len(open_orders)} OS aberta(s) · {ready} pronta(s) para retirada")
+        for status, (_column, inner, _canvas) in self.kanban_columns.items():
             for child in inner.winfo_children():
                 child.destroy()
             column_orders = [o for o in orders if o["status"] == status]
+            self.kanban_counts[status].config(text=str(len(column_orders)))
             if not column_orders:
-                ttk.Label(inner, text="(vazio)", foreground="#777").pack(padx=8, pady=8)
+                empty = tk.Frame(inner, bg="#E7ECF2", highlightthickness=1,
+                                 highlightbackground=BORDER_STRONG,
+                                 highlightcolor=BORDER_STRONG)
+                empty.pack(fill="x", padx=10, pady=10)
+                label(empty, "Nenhuma OS aqui", size=9, italic=True,
+                      fg=TEXT_MUTED, bg="#E7ECF2", anchor="center").pack(pady=14)
             for order in column_orders:
                 self._kanban_card(inner, order)
 
     def _kanban_card(self, parent, order):
-        card = tk.Frame(parent, relief="solid", borderwidth=1, bg="white", padx=8, pady=6)
-        card.pack(fill="x", padx=6, pady=5)
-        lines = [
-            f"OS #{order['id']} — {order['client_name']}",
-            f"{order['plate'] or 'sem placa'} · {format_brl(order['total_cents'])}",
-            f"Mecânico: {order['mechanic'] or '—'}",
-        ]
-        for line in lines:
-            label = tk.Label(card, text=line, bg="white", anchor="w", justify="left")
-            label.pack(fill="x")
-            label.bind("<ButtonPress-1>",
-                       lambda _e, oid=order["id"]: self._drag_start(oid))
-            label.bind("<ButtonRelease-1>", self._drag_end)
-        card.bind("<ButtonPress-1>", lambda _e, oid=order["id"]: self._drag_start(oid))
-        card.bind("<ButtonRelease-1>", self._drag_end)
-        buttons = tk.Frame(card, bg="white")
-        buttons.pack(fill="x", pady=(4, 0))
-        ttk.Button(buttons, text="◀ Voltar", width=9,
-                   command=lambda oid=order["id"]: self._move_os(oid, -1)).pack(side="left")
-        ttk.Button(buttons, text="Avançar ▶", width=10,
-                   command=lambda oid=order["id"]: self._move_os(oid, 1)).pack(
-                       side="left", padx=3)
-        ttk.Button(buttons, text="Detalhes", width=9,
-                   command=lambda oid=order["id"]: self.os_detail(oid)).pack(side="left")
+        _fg, _tint, strong = STATUS_STYLES[order["status"]]
+        card_frame = tk.Frame(parent, bg=CARD_BG, highlightthickness=1,
+                              highlightbackground=BORDER, highlightcolor=BORDER,
+                              cursor="hand2")
+        card_frame.pack(fill="x", padx=10, pady=(10, 0))
+        tk.Frame(card_frame, bg=strong, height=3).pack(fill="x")
+        body = tk.Frame(card_frame, bg=CARD_BG)
+        body.pack(fill="x", padx=12, pady=(9, 11))
+        top = tk.Frame(body, bg=CARD_BG)
+        top.pack(fill="x")
+        os_label = label(top, f"OS #{order['id']}", size=11, bold=True)
+        os_label.pack(side="left")
+        total_label = label(top, format_brl(order["total_cents"]), size=11,
+                            bold=True, fg=ACCENT_PRESSED)
+        total_label.pack(side="right")
+        client_label = label(body, order["client_name"], size=10, wraplength=200)
+        client_label.pack(anchor="w", pady=(3, 0))
+        meta = tk.Frame(body, bg=CARD_BG)
+        meta.pack(fill="x", pady=(6, 0))
+        plate = tk.Label(meta, text=order["plate"] or "sem placa",
+                         font=F(9, bold=True), fg="#33475E", bg="#EEF2F7",
+                         padx=7, pady=2)
+        plate.pack(side="left")
+        mechanic = label(meta, order["mechanic"] or "sem mecânico", size=9,
+                         fg=TEXT_MUTED)
+        mechanic.pack(side="right", pady=(3, 0))
+        widgets = [card_frame, body, top, os_label, total_label, client_label,
+                   meta, plate, mechanic]
+        if order.get("problem"):
+            problem = order["problem"]
+            if len(problem) > 31:
+                problem = problem[:30] + "…"
+            problem_label = label(body, problem, size=9, italic=True,
+                                  fg=TEXT_SECONDARY, wraplength=200)
+            problem_label.pack(anchor="w", pady=(6, 0))
+            widgets.append(problem_label)
+        buttons = tk.Frame(body, bg=CARD_BG)
+        buttons.pack(fill="x", pady=(10, 0))
+        small_button(buttons, "Voltar",
+                     lambda oid=order["id"]: self._move_os(oid, -1)).pack(
+                         side="left", fill="x", expand=True)
+        small_button(buttons, "Avançar",
+                     lambda oid=order["id"]: self._move_os(oid, 1),
+                     primary=True).pack(side="left", fill="x", expand=True,
+                                        padx=(6, 0))
+        small_button(body, "Detalhes",
+                     lambda oid=order["id"]: self.os_detail(oid)).pack(
+                         fill="x", pady=(6, 0))
+        wrap_labels = [client_label] + ([problem_label]
+                                        if order.get("problem") else [])
+        last_width = [0]
 
-    def _drag_start(self, os_id):
+        def fit_wrap(event, labels=wrap_labels, last=last_width):
+            if event.width > 40 and abs(event.width - last[0]) > 2:
+                last[0] = event.width
+                for wrap_label in labels:
+                    wrap_label.configure(wraplength=event.width - 2)
+
+        body.bind("<Configure>", fit_wrap)
+        for widget in widgets:
+            widget.bind("<ButtonPress-1>",
+                        lambda _e, oid=order["id"], c=card_frame:
+                        self._drag_start(oid, c))
+            widget.bind("<B1-Motion>", self._drag_motion)
+            widget.bind("<ButtonRelease-1>", self._drag_end)
+            widget.bind("<Double-Button-1>",
+                        lambda _e, oid=order["id"]: self.os_detail(oid))
+
+    def _drag_start(self, os_id, card_frame=None):
         self._drag_os_id = os_id
+        self._drag_card = card_frame
+        if card_frame is not None:
+            card_frame.configure(highlightbackground=ACCENT, highlightcolor=ACCENT)
+
+    def _drag_target(self, x_root):
+        for status, (column, _inner, _canvas) in self.kanban_columns.items():
+            x0 = column.winfo_rootx()
+            if x0 <= x_root < x0 + column.winfo_width():
+                return status
+        return None
+
+    def _drag_motion(self, event):
+        if not self._drag_os_id:
+            return
+        target = self._drag_target(event.x_root)
+        for status, (column, inner, canvas) in self.kanban_columns.items():
+            bg = "#FDEBD9" if status == target else "#E7ECF2"
+            column.configure(bg=bg)
+            inner.configure(bg=bg)
+            canvas.configure(bg=bg)
 
     def _drag_end(self, event):
         os_id, self._drag_os_id = self._drag_os_id, None
+        if self._drag_card is not None and self._drag_card.winfo_exists():
+            self._drag_card.configure(highlightbackground=BORDER,
+                                      highlightcolor=BORDER)
+        self._drag_card = None
+        for column, inner, canvas in self.kanban_columns.values():
+            column.configure(bg="#E7ECF2")
+            inner.configure(bg="#E7ECF2")
+            canvas.configure(bg="#E7ECF2")
         if not os_id:
             return
-        for status, (column, _inner) in self.kanban_columns.items():
-            x0 = column.winfo_rootx()
-            if x0 <= event.x_root < x0 + column.winfo_width():
-                order = self.db.get_service_order(os_id)
-                if order and order["status"] != status:
-                    self.guard(lambda: (self.db.move_service_order(os_id, status),
-                                        self.refresh_all()))
-                return
+        status = self._drag_target(event.x_root)
+        if status:
+            order = self.db.get_service_order(os_id)
+            if order and order["status"] != status:
+                self.guard(lambda: (self.db.move_service_order(os_id, status),
+                                    self.refresh_all()))
 
     def _move_os(self, os_id, direction):
         def move():
@@ -539,7 +1523,8 @@ class App:
     def new_service_order(self):
         clients, client_map = self.client_options()
         if not clients:
-            messagebox.showinfo("OS", "Cadastre um cliente primeiro.", parent=self.root)
+            messagebox.showinfo("OS", "Cadastre um cliente primeiro.",
+                                parent=self.root)
             self.show_tab("clientes")
             return
         _vehicles, vehicle_map = self.vehicle_options()
@@ -568,47 +1553,94 @@ class App:
             return
         dialog = tk.Toplevel(self.root)
         dialog.title(f"Ordem de Serviço #{os_id} — {order['status_label']}")
-        dialog.geometry("820x620")
+        dialog.configure(bg=CONTENT_BG)
+        dialog.geometry("900x660")
+        dialog.minsize(760, 560)
         dialog.transient(self.root)
-        info = ttk.Label(
-            dialog,
-            text=f"Cliente: {order['client_name']}  ·  Veículo: {order['brand'] or ''}"
-                 f" {order['model'] or ''} {order['plate'] or ''}"
-                 f"  ·  Abertura: {format_date_br(order['opened_at'])}")
-        info.pack(anchor="w", padx=10, pady=8)
-        fields_frame = ttk.Frame(dialog)
-        fields_frame.pack(fill="x", padx=10)
+        body = tk.Frame(dialog, bg=CONTENT_BG)
+        body.pack(fill="both", expand=True, padx=18, pady=16)
+
+        header_card = card(body)
+        header_card.pack(fill="x")
+        header = tk.Frame(header_card, bg=CARD_BG)
+        header.pack(fill="x", padx=16, pady=13)
+        title_row = tk.Frame(header, bg=CARD_BG)
+        title_row.pack(fill="x")
+        label(title_row, f"Ordem de Serviço #{os_id}", size=14, bold=True).pack(
+            side="left")
+        status_pill(title_row, order["status_label"], order["status"]).pack(
+            side="left", padx=(12, 0), pady=(3, 0))
+        vehicle_text = " ".join(part for part in (
+            order["brand"] or "", order["model"] or "", order["plate"] or "") if part)
+        label(header,
+              f"Cliente: {order['client_name']}   ·   Veículo: {vehicle_text or '—'}"
+              f"   ·   Abertura: {format_date_br(order['opened_at'])}",
+              size=10, fg=TEXT_SECONDARY).pack(anchor="w", pady=(5, 0))
+
+        fields_card = card(body)
+        fields_card.pack(fill="x", pady=(12, 0))
+        fields = tk.Frame(fields_card, bg=CARD_BG)
+        fields.pack(fill="x", padx=16, pady=12)
+        fields.columnconfigure(1, weight=1)
+        fields.columnconfigure(3, weight=1)
         vars_ = {}
-        for row, (key, label) in enumerate([
-                ("mechanic", "Mecânico"), ("problem", "Problema relatado"),
-                ("diagnosis", "Diagnóstico"), ("km", "KM"),
-                ("discount", "Desconto (R$)")]):
-            ttk.Label(fields_frame, text=label).grid(row=row, column=0, sticky="e",
-                                                     padx=4, pady=2)
+
+        def add_field(row, col, key, field_label, span=1):
+            label(fields, field_label, fg=TEXT_SECONDARY).grid(
+                row=row, column=col, sticky="e",
+                padx=(16 if col else 0, 10), pady=5)
             initial = money_entry(order["discount_cents"]) if key == "discount" \
                 else str(order.get(key) or "")
             var = tk.StringVar(value=initial)
             vars_[key] = var
-            ttk.Entry(fields_frame, textvariable=var, width=60).grid(
-                row=row, column=1, sticky="w", padx=4, pady=2)
-        holder = ttk.Frame(dialog)
-        holder.pack(fill="both", expand=True, padx=10, pady=8)
-        items_tree = make_tree(holder, ["Tipo", "Descrição", "Qtd.", "Unitário", "Subtotal"],
-                               [90, 340, 70, 110, 110], height=8)
-        total_label = ttk.Label(dialog, text="", font=("TkDefaultFont", 12, "bold"))
-        total_label.pack(anchor="e", padx=12)
+            EntryField(fields, textvariable=var, width=24).grid(
+                row=row, column=col + 1, columnspan=span, sticky="ew", pady=5)
+
+        add_field(0, 0, "mechanic", "Mecânico")
+        add_field(0, 2, "km", "KM")
+        add_field(1, 0, "problem", "Problema relatado", span=3)
+        add_field(2, 0, "diagnosis", "Diagnóstico", span=3)
+        add_field(3, 0, "discount", "Desconto (R$)")
+        label(fields, "O total é recalculado ao salvar.", size=9,
+              fg=TEXT_MUTED).grid(row=3, column=2, columnspan=2, sticky="w",
+                                  padx=(10, 0))
+
+        buttons = tk.Frame(body, bg=CONTENT_BG)
+        buttons.pack(side="bottom", fill="x", pady=(14, 0))
+        total_bar = tk.Frame(body, bg=CONTENT_BG)
+        total_bar.pack(side="bottom", fill="x", pady=(12, 0))
+        total_label = label(total_bar, "", size=12, bold=True, bg=CONTENT_BG,
+                            fg=ACCENT_PRESSED)
+        total_label.pack(side="right")
+        subtotal_label = label(total_bar, "", size=10, fg=TEXT_SECONDARY,
+                               bg=CONTENT_BG)
+        subtotal_label.pack(side="right", padx=(0, 14), pady=(3, 0))
+
+        items_card = card(body)
+        items_card.pack(fill="both", expand=True, pady=(12, 0))
+        items_header = card_header(items_card, "Itens da OS")
+        holder = tk.Frame(items_card, bg=CARD_BG)
+        holder.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        items_tree = make_tree(holder, [
+            ("Tipo", 90, "center"), ("Descrição", 380, "w", True),
+            ("Qtd.", 70, "center"), ("Unitário", 120, "e"),
+            ("Subtotal", 130, "e")], height=7)
 
         def reload_items():
             items_tree.delete(*items_tree.get_children())
-            for item in self.db.os_items(os_id):
-                items_tree.insert("", "end", iid=str(item["id"]), values=(
+            items = self.db.os_items(os_id)
+            for item in items:
+                add_row(items_tree, str(item["id"]), (
                     "Serviço" if item["kind"] == "servico" else "Peça",
                     item["description"], f"{item['qty']:g}",
                     format_brl(item["unit_cents"]),
                     format_brl(round(item["qty"] * item["unit_cents"]))))
-            total_label.config(
-                text=f"Subtotal: {format_brl(self.db.os_subtotal(os_id))}"
-                     f"   Total: {format_brl(self.db.os_total(os_id))}")
+            set_empty(items_tree,
+                      None if items else "Nenhum item ainda. Adicione serviços "
+                                         "e peças pelos botões acima.")
+            subtotal_label.config(
+                text=f"Subtotal: {format_brl(self.db.os_subtotal(os_id))}")
+            total_label.config(text=f"Total: {format_brl(self.db.os_total(os_id))}")
         reload_items()
 
         def save_fields():
@@ -663,6 +1695,15 @@ class App:
                 self.guard(lambda: (self.db.remove_os_item(item_id), reload_items(),
                                     self.refresh_all()))
 
+        ttk.Button(items_header, text="Remover item", style="SmallDanger.TButton",
+                   command=remove_item).pack(side="right")
+        ttk.Button(items_header, text="Adicionar peça",
+                   style="SmallSecondary.TButton",
+                   command=add_part).pack(side="right", padx=(0, 8))
+        ttk.Button(items_header, text="Adicionar serviço",
+                   style="SmallSecondary.TButton",
+                   command=add_service).pack(side="right", padx=(0, 8))
+
         def export():
             path = filedialog.asksaveasfilename(
                 parent=dialog, defaultextension=".html",
@@ -684,44 +1725,61 @@ class App:
                 self.refresh_all()
             self.guard(do_deliver)
 
-        buttons = ttk.Frame(dialog)
-        buttons.pack(fill="x", padx=10, pady=8)
-        for text, command in [
-                ("Adicionar serviço", add_service), ("Adicionar peça", add_part),
-                ("Remover item", remove_item), ("Salvar dados", lambda: self.guard(save_fields)),
-                ("Exportar/imprimir (HTML)", export),
-                ("Entregar e gerar cobrança", deliver), ("Fechar", dialog.destroy)]:
-            ttk.Button(buttons, text=text, command=command).pack(side="left", padx=3)
+        ttk.Button(buttons, text="Exportar/imprimir (HTML)",
+                   style="Secondary.TButton", command=export).pack(side="left")
+        ttk.Button(buttons, text="Entregar e gerar cobrança",
+                   style="Primary.TButton", command=deliver).pack(side="right")
+        ttk.Button(buttons, text="Salvar dados", style="Secondary.TButton",
+                   command=lambda: self.guard(save_fields)).pack(
+                       side="right", padx=(0, 8))
+        ttk.Button(buttons, text="Fechar", style="Secondary.TButton",
+                   command=dialog.destroy).pack(side="right", padx=(0, 8))
+        center_window(dialog, self.root)
+        return dialog
 
     # ---------- orçamentos ----------
     def _build_quotes(self):
         frame = self.tabs["orcamentos"]
-        toolbar = ttk.Frame(frame)
-        toolbar.pack(fill="x", padx=8, pady=8)
-        ttk.Button(toolbar, text="Novo orçamento", command=self.new_quote).pack(side="left")
-        holder = ttk.Frame(frame)
-        holder.pack(fill="both", expand=True, padx=8, pady=4)
-        self.quotes_tree = make_tree(
-            holder, ["Nº", "Cliente", "Placa", "Criado em", "Validade", "Status", "Total", "OS"],
-            [60, 240, 110, 110, 110, 120, 120, 80], height=16)
-        self.quotes_tree.bind("<Double-Button-1>", lambda _e: self.quote_detail_selected())
-        actions = ttk.Frame(frame)
-        actions.pack(fill="x", padx=8, pady=6)
-        ttk.Button(actions, text="Detalhes / itens", command=self.quote_detail_selected).pack(
-            side="left", padx=4)
-        ttk.Button(actions, text="Aprovar (gera OS)", command=self.approve_selected_quote).pack(
-            side="left", padx=4)
-        ttk.Button(actions, text="Excluir", command=self.delete_selected_quote).pack(
-            side="left", padx=4)
+        toolbar = tk.Frame(frame, bg=CONTENT_BG)
+        toolbar.pack(fill="x")
+        label(toolbar, "Clique duas vezes em um orçamento para ver os itens.",
+              fg=TEXT_SECONDARY, bg=CONTENT_BG).pack(side="left", pady=6)
+        ttk.Button(toolbar, text="Novo orçamento", style="Primary.TButton",
+                   command=self.new_quote).pack(side="right")
+        table_card = card(frame)
+        table_card.pack(fill="both", expand=True, pady=(14, 0))
+        holder = tk.Frame(table_card, bg=CARD_BG)
+        holder.pack(fill="both", expand=True, padx=14, pady=14)
+        self.quotes_tree = make_tree(holder, [
+            ("Nº", 60, "center"), ("Cliente", 240, "w", True),
+            ("Placa", 110, "center"), ("Criado em", 110, "center"),
+            ("Validade", 110, "center"), ("Status", 122, "center"),
+            ("Total", 124, "e"), ("OS", 70, "center")], height=16)
+        self.quotes_tree.bind("<Double-Button-1>",
+                              lambda _e: self.quote_detail_selected())
+        actions = tk.Frame(frame, bg=CONTENT_BG)
+        actions.pack(fill="x", pady=(12, 0))
+        ttk.Button(actions, text="Detalhes / itens", style="Secondary.TButton",
+                   command=self.quote_detail_selected).pack(side="left")
+        ttk.Button(actions, text="Aprovar (gera OS)", style="Primary.TButton",
+                   command=self.approve_selected_quote).pack(side="left", padx=8)
+        ttk.Button(actions, text="Excluir", style="Danger.TButton",
+                   command=self.delete_selected_quote).pack(side="left")
 
     def refresh_quotes(self):
         self.quotes_tree.delete(*self.quotes_tree.get_children())
-        for quote in self.db.list_quotes():
-            self.quotes_tree.insert("", "end", iid=str(quote["id"]), values=(
+        quotes = self.db.list_quotes()
+        for quote in quotes:
+            add_row(self.quotes_tree, str(quote["id"]), (
                 f"#{quote['id']}", quote["client_name"], quote["plate"] or "—",
-                format_date_br(quote["created_at"]), format_date_br(quote["valid_until"]),
-                quote["status_label"], format_brl(quote["total_cents"]),
-                f"#{quote['service_order_id']}" if quote["service_order_id"] else "—"))
+                format_date_br(quote["created_at"]),
+                format_date_br(quote["valid_until"]), quote["status_label"],
+                format_brl(quote["total_cents"]),
+                f"#{quote['service_order_id']}" if quote["service_order_id"] else "—"),
+                status=quote["status"])
+        set_empty(self.quotes_tree,
+                  None if quotes else "Nenhum orçamento ainda. Clique em "
+                                      "“Novo orçamento” para criar o primeiro.")
 
     def new_quote(self):
         clients, client_map = self.client_options()
@@ -762,35 +1820,71 @@ class App:
             return
         dialog = tk.Toplevel(self.root)
         dialog.title(f"Orçamento #{quote_id} — {quote['status_label']}")
-        dialog.geometry("760x540")
+        dialog.configure(bg=CONTENT_BG)
+        dialog.geometry("840x600")
+        dialog.minsize(720, 520)
         dialog.transient(self.root)
-        ttk.Label(dialog, text=f"Cliente: {quote['client_name']}  ·  Veículo:"
-                  f" {quote['brand'] or ''} {quote['model'] or ''} {quote['plate'] or ''}"
-                  f"  ·  Validade: {format_date_br(quote['valid_until'])}").pack(
-                      anchor="w", padx=10, pady=8)
-        holder = ttk.Frame(dialog)
-        holder.pack(fill="both", expand=True, padx=10, pady=4)
-        items_tree = make_tree(holder, ["Descrição", "Qtd.", "Unitário", "Subtotal"],
-                               [360, 70, 120, 120], height=10)
-        total_label = ttk.Label(dialog, text="", font=("TkDefaultFont", 12, "bold"))
-        total_label.pack(anchor="e", padx=12)
-        status_row = ttk.Frame(dialog)
-        status_row.pack(fill="x", padx=10, pady=4)
-        ttk.Label(status_row, text="Status:").pack(side="left")
+        body = tk.Frame(dialog, bg=CONTENT_BG)
+        body.pack(fill="both", expand=True, padx=18, pady=16)
+
+        header_card = card(body)
+        header_card.pack(fill="x")
+        header = tk.Frame(header_card, bg=CARD_BG)
+        header.pack(fill="x", padx=16, pady=13)
+        title_row = tk.Frame(header, bg=CARD_BG)
+        title_row.pack(fill="x")
+        label(title_row, f"Orçamento #{quote_id}", size=14, bold=True).pack(
+            side="left")
+        status_pill(title_row, quote["status_label"], quote["status"]).pack(
+            side="left", padx=(12, 0), pady=(3, 0))
+        vehicle_text = " ".join(part for part in (
+            quote["brand"] or "", quote["model"] or "", quote["plate"] or "") if part)
+        label(header,
+              f"Cliente: {quote['client_name']}   ·   Veículo: {vehicle_text or '—'}"
+              f"   ·   Validade: {format_date_br(quote['valid_until'])}",
+              fg=TEXT_SECONDARY).pack(anchor="w", pady=(5, 0))
+        if quote.get("notes"):
+            label(header, quote["notes"], size=9, italic=True,
+                  fg=TEXT_MUTED).pack(anchor="w", pady=(3, 0))
+
+        buttons = tk.Frame(body, bg=CONTENT_BG)
+        buttons.pack(side="bottom", fill="x", pady=(14, 0))
+        options_card = card(body)
+        options_card.pack(side="bottom", fill="x", pady=(12, 0))
+        options = tk.Frame(options_card, bg=CARD_BG)
+        options.pack(fill="x", padx=16, pady=12)
+        label(options, "Status:", fg=TEXT_SECONDARY).pack(side="left")
         status_var = tk.StringVar(value=quote["status_label"])
-        ttk.Combobox(status_row, textvariable=status_var, state="readonly", width=18,
-                     values=list(QUOTE_STATUS_LABELS.values())).pack(side="left", padx=4)
-        ttk.Label(status_row, text="Desconto (R$):").pack(side="left", padx=(12, 0))
+        ttk.Combobox(options, textvariable=status_var, state="readonly", width=18,
+                     values=list(QUOTE_STATUS_LABELS.values())).pack(
+                         side="left", padx=(8, 20))
+        label(options, "Desconto (R$):", fg=TEXT_SECONDARY).pack(side="left")
         discount_var = tk.StringVar(value=money_entry(quote["discount_cents"]))
-        ttk.Entry(status_row, textvariable=discount_var, width=12).pack(side="left", padx=4)
+        EntryField(options, textvariable=discount_var, width=14).pack(
+            side="left", padx=(8, 0))
+        total_label = label(options, "", size=12, bold=True, fg=ACCENT_PRESSED)
+        total_label.pack(side="right")
+
+        items_card = card(body)
+        items_card.pack(fill="both", expand=True, pady=(12, 0))
+        items_header = card_header(items_card, "Itens do orçamento")
+        holder = tk.Frame(items_card, bg=CARD_BG)
+        holder.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        items_tree = make_tree(holder, [
+            ("Descrição", 400, "w", True), ("Qtd.", 70, "center"),
+            ("Unitário", 124, "e"), ("Subtotal", 134, "e")], height=9)
 
         def reload_items():
             items_tree.delete(*items_tree.get_children())
-            for item in self.db.quote_items(quote_id):
-                items_tree.insert("", "end", iid=str(item["id"]), values=(
+            items = self.db.quote_items(quote_id)
+            for item in items:
+                add_row(items_tree, str(item["id"]), (
                     item["description"], f"{item['qty']:g}",
                     format_brl(item["unit_cents"]),
                     format_brl(round(item["qty"] * item["unit_cents"]))))
+            set_empty(items_tree,
+                      None if items else "Nenhum item ainda. Adicione serviços "
+                                         "do catálogo pelo botão acima.")
             total_label.config(text=f"Total: {format_brl(self.db.quote_total(quote_id))}")
         reload_items()
 
@@ -803,7 +1897,8 @@ class App:
 
         def add_item():
             services = self.db.list_services()
-            mapping = {f"{s['name']} — {format_brl(s['price_cents'])}": s for s in services}
+            mapping = {f"{s['name']} — {format_brl(s['price_cents'])}": s
+                       for s in services}
             data = FormDialog(dialog, "Adicionar item do catálogo", [
                 ("service", "Serviço", "combo", list(mapping)),
                 ("qty", "Quantidade", "text", None),
@@ -824,6 +1919,12 @@ class App:
                 reload_items()
                 self.refresh_all()
 
+        ttk.Button(items_header, text="Remover item", style="SmallDanger.TButton",
+                   command=remove_item).pack(side="right")
+        ttk.Button(items_header, text="Adicionar item",
+                   style="SmallSecondary.TButton",
+                   command=add_item).pack(side="right", padx=(0, 8))
+
         def approve():
             def do_approve():
                 save_quote()
@@ -843,21 +1944,26 @@ class App:
             if path:
                 self.guard(save_quote)
                 export_quote_html(self.db, quote_id, path)
-                messagebox.showinfo("Exportar", f"Arquivo gerado:\n{path}", parent=dialog)
+                messagebox.showinfo("Exportar", f"Arquivo gerado:\n{path}",
+                                    parent=dialog)
 
-        buttons = ttk.Frame(dialog)
-        buttons.pack(fill="x", padx=10, pady=8)
-        for text, command in [
-                ("Adicionar item", add_item), ("Remover item", remove_item),
-                ("Salvar", lambda: self.guard(save_quote)),
-                ("Aprovar (gera OS)", approve), ("Exportar/imprimir (HTML)", export),
-                ("Fechar", dialog.destroy)]:
-            ttk.Button(buttons, text=text, command=command).pack(side="left", padx=3)
+        ttk.Button(buttons, text="Exportar/imprimir (HTML)",
+                   style="Secondary.TButton", command=export).pack(side="left")
+        ttk.Button(buttons, text="Aprovar (gera OS)", style="Primary.TButton",
+                   command=approve).pack(side="right")
+        ttk.Button(buttons, text="Salvar", style="Secondary.TButton",
+                   command=lambda: self.guard(save_quote)).pack(
+                       side="right", padx=(0, 8))
+        ttk.Button(buttons, text="Fechar", style="Secondary.TButton",
+                   command=dialog.destroy).pack(side="right", padx=(0, 8))
+        center_window(dialog, self.root)
+        return dialog
 
     def approve_selected_quote(self):
         quote_id = selected_id(self.quotes_tree)
         if not quote_id:
-            messagebox.showinfo("Orçamentos", "Selecione um orçamento.", parent=self.root)
+            messagebox.showinfo("Orçamentos", "Selecione um orçamento.",
+                                parent=self.root)
             return
 
         def approve():
@@ -876,35 +1982,48 @@ class App:
             self.guard(lambda: (self.db.delete_quote(quote_id), self.refresh_all()))
 
     # ---------- serviços e preços (tabela) ----------
+    def _search_toolbar(self, frame, placeholder, on_search, new_text, on_new):
+        toolbar = tk.Frame(frame, bg=CONTENT_BG)
+        toolbar.pack(fill="x")
+        field = EntryField(toolbar, width=34, placeholder=placeholder)
+        field.pack(side="left")
+        field.bind_return(on_search)
+        field.entry.bind("<KeyRelease>", lambda _e: on_search())
+        ttk.Button(toolbar, text=new_text, style="Primary.TButton",
+                   command=on_new).pack(side="right")
+        return field
+
     def _build_services(self):
         frame = self.tabs["servicos"]
-        toolbar = ttk.Frame(frame)
-        toolbar.pack(fill="x", padx=8, pady=8)
-        ttk.Label(toolbar, text="Buscar:").pack(side="left")
-        self.service_search = tk.StringVar()
-        entry = ttk.Entry(toolbar, textvariable=self.service_search, width=28)
-        entry.pack(side="left", padx=4)
-        entry.bind("<Return>", lambda _e: self.refresh_services())
-        ttk.Button(toolbar, text="Buscar", command=self.refresh_services).pack(side="left")
-        ttk.Button(toolbar, text="Novo serviço", command=self.new_service).pack(
-            side="right")
-        holder = ttk.Frame(frame)
-        holder.pack(fill="both", expand=True, padx=8, pady=4)
-        self.services_tree = make_tree(
-            holder, ["Serviço", "Categoria", "Preço", "Tempo estimado", "Descrição"],
-            [300, 160, 120, 130, 380], height=18)
+        self.service_search = self._search_toolbar(
+            frame, "Buscar serviço ou categoria…", self.refresh_services,
+            "Novo serviço", self.new_service)
+        table_card = card(frame)
+        table_card.pack(fill="both", expand=True, pady=(14, 0))
+        holder = tk.Frame(table_card, bg=CARD_BG)
+        holder.pack(fill="both", expand=True, padx=14, pady=14)
+        self.services_tree = make_tree(holder, [
+            ("Serviço", 252, "w"), ("Categoria", 132, "w"),
+            ("Preço", 120, "e"), ("Tempo estimado", 130, "center"),
+            ("Descrição", 300, "w", True)], height=16)
         self.services_tree.bind("<Double-Button-1>", lambda _e: self.edit_service())
-        actions = ttk.Frame(frame)
-        actions.pack(fill="x", padx=8, pady=6)
-        ttk.Button(actions, text="Editar", command=self.edit_service).pack(side="left", padx=4)
-        ttk.Button(actions, text="Excluir", command=self.delete_service).pack(side="left", padx=4)
+        actions = tk.Frame(frame, bg=CONTENT_BG)
+        actions.pack(fill="x", pady=(12, 0))
+        ttk.Button(actions, text="Editar", style="Secondary.TButton",
+                   command=self.edit_service).pack(side="left")
+        ttk.Button(actions, text="Excluir", style="Danger.TButton",
+                   command=self.delete_service).pack(side="left", padx=8)
 
     def refresh_services(self):
         self.services_tree.delete(*self.services_tree.get_children())
-        for service in self.db.list_services(self.service_search.get()):
-            self.services_tree.insert("", "end", iid=str(service["id"]), values=(
-                service["name"], service["category"], format_brl(service["price_cents"]),
+        services = self.db.list_services(self.service_search.value())
+        for service in services:
+            add_row(self.services_tree, str(service["id"]), (
+                service["name"], service["category"],
+                format_brl(service["price_cents"]),
                 f"{service['duration_min']} min", service["description"]))
+        set_empty(self.services_tree,
+                  None if services else "Nenhum serviço encontrado para essa busca.")
 
     def _service_form(self, title, initial=None):
         initial = initial or {}
@@ -947,53 +2066,61 @@ class App:
 
     def delete_service(self):
         service_id = selected_id(self.services_tree)
-        if service_id and messagebox.askyesno("Serviços", "Excluir este serviço do catálogo?",
-                                              parent=self.root):
+        if service_id and messagebox.askyesno(
+                "Serviços", "Excluir este serviço do catálogo?", parent=self.root):
             self.db.delete_service(service_id)
             self.refresh_all()
 
     # ---------- clientes e veículos (tabelas + histórico em tabela) ----------
     def _build_clients(self):
         frame = self.tabs["clientes"]
-        toolbar = ttk.Frame(frame)
-        toolbar.pack(fill="x", padx=8, pady=8)
-        ttk.Label(toolbar, text="Buscar por nome ou placa:").pack(side="left")
-        self.client_search = tk.StringVar()
-        entry = ttk.Entry(toolbar, textvariable=self.client_search, width=30)
-        entry.pack(side="left", padx=4)
-        entry.bind("<Return>", lambda _e: self.refresh_clients())
-        ttk.Button(toolbar, text="Buscar", command=self.refresh_clients).pack(side="left")
-        ttk.Button(toolbar, text="Novo cliente", command=self.new_client).pack(side="right")
-        holder = ttk.Frame(frame)
-        holder.pack(fill="both", expand=True, padx=8, pady=4)
-        self.clients_tree = make_tree(
-            holder, ["Cliente", "Telefone", "Veículos", "Visitas", "Última visita",
-                     "Total gasto"],
-            [280, 160, 90, 80, 130, 140], height=9)
-        self.clients_tree.bind("<<TreeviewSelect>>", lambda _e: self._client_selected())
-        actions = ttk.Frame(frame)
-        actions.pack(fill="x", padx=8, pady=4)
-        for text, command in [("Editar cliente", self.edit_client),
-                              ("Excluir cliente", self.delete_client),
-                              ("Novo veículo", self.new_vehicle),
-                              ("Editar veículo", self.edit_vehicle),
-                              ("Excluir veículo", self.delete_vehicle)]:
-            ttk.Button(actions, text=text, command=command).pack(side="left", padx=3)
-        ttk.Label(frame, text="Veículos do cliente selecionado",
-                  font=("TkDefaultFont", 11, "bold")).pack(anchor="w", padx=8)
-        holder2 = ttk.Frame(frame)
-        holder2.pack(fill="x", padx=8, pady=2)
-        self.vehicles_tree = make_tree(
-            holder2, ["Placa", "Marca", "Modelo", "Ano", "Cor", "KM"],
-            [130, 180, 220, 80, 130, 110], height=4)
-        self.history_label = ttk.Label(frame, text="Histórico de atendimentos",
-                                       font=("TkDefaultFont", 11, "bold"))
-        self.history_label.pack(anchor="w", padx=8, pady=(6, 0))
-        holder3 = ttk.Frame(frame)
-        holder3.pack(fill="both", expand=True, padx=8, pady=2)
-        self.history_tree = make_tree(
-            holder3, ["Data", "OS", "Placa", "Serviços", "KM", "Mecânico", "Status", "Valor"],
-            [100, 60, 110, 380, 90, 130, 150, 110], height=7)
+        self.client_search = self._search_toolbar(
+            frame, "Buscar por nome ou placa…", self.refresh_clients,
+            "Novo cliente", self.new_client)
+        table_card = card(frame)
+        table_card.pack(fill="x", pady=(14, 0))
+        holder = tk.Frame(table_card, bg=CARD_BG)
+        holder.pack(fill="both", expand=True, padx=14, pady=14)
+        self.clients_tree = make_tree(holder, [
+            ("Cliente", 280, "w", True), ("Telefone", 160, "w"),
+            ("Veículos", 90, "center"), ("Visitas", 84, "center"),
+            ("Última visita", 130, "center"), ("Total gasto", 140, "e")],
+            height=4)
+        self.clients_tree.bind("<<TreeviewSelect>>",
+                               lambda _e: self._client_selected())
+        actions = tk.Frame(frame, bg=CONTENT_BG)
+        actions.pack(fill="x", pady=(12, 0))
+        for text, command, style_name in [
+                ("Editar cliente", self.edit_client, "Secondary.TButton"),
+                ("Excluir cliente", self.delete_client, "Danger.TButton"),
+                ("Novo veículo", self.new_vehicle, "Secondary.TButton"),
+                ("Editar veículo", self.edit_vehicle, "Secondary.TButton"),
+                ("Excluir veículo", self.delete_vehicle, "Danger.TButton")]:
+            ttk.Button(actions, text=text, style=style_name,
+                       command=command).pack(side="left", padx=(0, 8))
+
+        vehicles_card = card(frame)
+        vehicles_card.pack(fill="x", pady=(12, 0))
+        card_header(vehicles_card, "Veículos do cliente selecionado")
+        holder = tk.Frame(vehicles_card, bg=CARD_BG)
+        holder.pack(fill="x", padx=14, pady=(0, 14))
+        self.vehicles_tree = make_tree(holder, [
+            ("Placa", 130, "center"), ("Marca", 190, "w"),
+            ("Modelo", 260, "w", True), ("Ano", 80, "center"),
+            ("Cor", 140, "w"), ("KM", 120, "e")], height=2)
+
+        history_card = card(frame)
+        history_card.pack(fill="both", expand=True, pady=(12, 0))
+        history_header = card_header(history_card, "Histórico de atendimentos")
+        self.history_label = label(history_header, "", size=9, fg=TEXT_MUTED)
+        self.history_label.pack(side="left", padx=(8, 0), pady=(3, 0))
+        holder = tk.Frame(history_card, bg=CARD_BG)
+        holder.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        self.history_tree = make_tree(holder, [
+            ("Data", 96, "center"), ("OS", 52, "center"),
+            ("Placa", 104, "center"), ("Serviços", 260, "w", True),
+            ("KM", 72, "e"), ("Mecânico", 118, "w"),
+            ("Status", 146, "center"), ("Valor", 112, "e")], height=4)
 
     def refresh_clients(self):
         if self._refreshing_clients:
@@ -1002,11 +2129,16 @@ class App:
         try:
             current = selected_id(self.clients_tree)
             self.clients_tree.delete(*self.clients_tree.get_children())
-            for client in self.db.list_clients(self.client_search.get()):
-                self.clients_tree.insert("", "end", iid=str(client["id"]), values=(
-                    client["name"], client["phone"] or "—", client["vehicles_count"],
-                    client["visits"], format_date_br(client["last_visit"]) or "—",
+            clients = self.db.list_clients(self.client_search.value())
+            for client in clients:
+                add_row(self.clients_tree, str(client["id"]), (
+                    client["name"], client["phone"] or "—",
+                    client["vehicles_count"], client["visits"],
+                    format_date_br(client["last_visit"]) or "—",
                     format_brl(client["total_spent_cents"])))
+            set_empty(self.clients_tree,
+                      None if clients else "Nenhum cliente encontrado. "
+                                           "Clique em “Novo cliente” para cadastrar.")
             if current and self.clients_tree.exists(str(current)):
                 self.clients_tree.selection_set(str(current))
             self._load_client_details(selected_id(self.clients_tree))
@@ -1026,23 +2158,32 @@ class App:
         self.vehicles_tree.delete(*self.vehicles_tree.get_children())
         self.history_tree.delete(*self.history_tree.get_children())
         if not client_id:
-            self.history_label.config(text="Histórico de atendimentos")
+            self.history_label.config(text="selecione um cliente acima")
+            set_empty(self.vehicles_tree, "Selecione um cliente para ver os veículos.")
+            set_empty(self.history_tree,
+                      "Selecione um cliente para ver o histórico de atendimentos.")
             return
-        for vehicle in self.db.list_vehicles(client_id):
-            self.vehicles_tree.insert("", "end", iid=str(vehicle["id"]), values=(
+        vehicles = self.db.list_vehicles(client_id)
+        for vehicle in vehicles:
+            add_row(self.vehicles_tree, str(vehicle["id"]), (
                 vehicle["plate"], vehicle["brand"], vehicle["model"],
                 vehicle["year"] or "—", vehicle["color"], vehicle["km"]))
+        set_empty(self.vehicles_tree,
+                  None if vehicles else "Este cliente ainda não tem veículo cadastrado.")
         history = self.db.client_history(client_id)
         total = sum(h["total_cents"] for h in history)
         client = self.db.get_client(client_id)
         self.history_label.config(
-            text=f"Histórico de {client['name']} — {len(history)} atendimento(s),"
-                 f" total {format_brl(total)}")
+            text=f"{client['name']} — {len(history)} atendimento(s), "
+                 f"total {format_brl(total)}")
         for row in history:
-            self.history_tree.insert("", "end", iid=str(row["id"]), values=(
-                format_date_br(row["opened_at"]), f"#{row['id']}", row["plate"] or "—",
-                row["services"], row["km"], row["mechanic"] or "—",
-                row["status_label"], format_brl(row["total_cents"])))
+            add_row(self.history_tree, str(row["id"]), (
+                format_date_br(row["opened_at"]), f"#{row['id']}",
+                row["plate"] or "—", row["services"], row["km"],
+                row["mechanic"] or "—", row["status_label"],
+                format_brl(row["total_cents"])), status=row["status"])
+        set_empty(self.history_tree,
+                  None if history else "Nenhum atendimento registrado para este cliente.")
 
     def _client_form(self, title, initial=None):
         initial = initial or {}
@@ -1106,7 +2247,8 @@ class App:
         vehicle_id = selected_id(self.vehicles_tree)
         if not vehicle_id:
             return
-        vehicle = next((v for v in self.db.list_vehicles() if v["id"] == vehicle_id), None)
+        vehicle = next((v for v in self.db.list_vehicles()
+                        if v["id"] == vehicle_id), None)
 
         def edit():
             data = self._vehicle_form("Editar veículo", vehicle)
@@ -1119,43 +2261,54 @@ class App:
         vehicle_id = selected_id(self.vehicles_tree)
         if vehicle_id and messagebox.askyesno("Veículos", "Excluir este veículo?",
                                               parent=self.root):
-            self.guard(lambda: (self.db.delete_vehicle(vehicle_id), self.refresh_all()))
+            self.guard(lambda: (self.db.delete_vehicle(vehicle_id),
+                                self.refresh_all()))
 
     # ---------- peças e estoque ----------
     def _build_parts(self):
         frame = self.tabs["pecas"]
-        toolbar = ttk.Frame(frame)
-        toolbar.pack(fill="x", padx=8, pady=8)
-        ttk.Label(toolbar, text="Buscar:").pack(side="left")
-        self.part_search = tk.StringVar()
-        entry = ttk.Entry(toolbar, textvariable=self.part_search, width=28)
-        entry.pack(side="left", padx=4)
-        entry.bind("<Return>", lambda _e: self.refresh_parts())
-        ttk.Button(toolbar, text="Buscar", command=self.refresh_parts).pack(side="left")
-        ttk.Button(toolbar, text="Nova peça", command=self.new_part).pack(side="right")
-        holder = ttk.Frame(frame)
-        holder.pack(fill="both", expand=True, padx=8, pady=4)
-        self.parts_tree = make_tree(
-            holder, ["Peça", "Código", "Custo", "Preço de venda", "Estoque", "Estoque mínimo"],
-            [340, 140, 130, 150, 110, 140], height=18)
+        self.part_search = self._search_toolbar(
+            frame, "Buscar peça ou código…", self.refresh_parts,
+            "Nova peça", self.new_part)
+        table_card = card(frame)
+        table_card.pack(fill="both", expand=True, pady=(14, 0))
+        holder = tk.Frame(table_card, bg=CARD_BG)
+        holder.pack(fill="both", expand=True, padx=14, pady=14)
+        self.parts_tree = make_tree(holder, [
+            ("Peça", 340, "w", True), ("Código", 140, "center"),
+            ("Custo", 130, "e"), ("Preço de venda", 150, "e"),
+            ("Estoque", 110, "center"), ("Estoque mínimo", 140, "center")],
+            height=16)
         self.parts_tree.bind("<Double-Button-1>", lambda _e: self.edit_part())
-        actions = ttk.Frame(frame)
-        actions.pack(fill="x", padx=8, pady=6)
-        ttk.Button(actions, text="Editar", command=self.edit_part).pack(side="left", padx=4)
-        ttk.Button(actions, text="Excluir", command=self.delete_part).pack(side="left", padx=4)
+        actions = tk.Frame(frame, bg=CONTENT_BG)
+        actions.pack(fill="x", pady=(12, 0))
+        ttk.Button(actions, text="Editar", style="Secondary.TButton",
+                   command=self.edit_part).pack(side="left")
+        ttk.Button(actions, text="Excluir", style="Danger.TButton",
+                   command=self.delete_part).pack(side="left", padx=8)
+        label(actions, "Peças em vermelho estão no estoque mínimo ou abaixo dele.",
+              size=9, fg=TEXT_MUTED, bg=CONTENT_BG).pack(side="right", pady=7)
 
     def refresh_parts(self):
         self.parts_tree.delete(*self.parts_tree.get_children())
-        for part in self.db.list_parts(self.part_search.get()):
-            self.parts_tree.insert("", "end", iid=str(part["id"]), values=(
-                part["name"], part["code"] or "—", format_brl(part["cost_cents"]),
-                format_brl(part["sale_cents"]), part["stock"], part["min_stock"]))
+        parts = self.db.list_parts(self.part_search.value())
+        for part in parts:
+            low = part["stock"] <= part["min_stock"]
+            add_row(self.parts_tree, str(part["id"]), (
+                part["name"], part["code"] or "—",
+                format_brl(part["cost_cents"]), format_brl(part["sale_cents"]),
+                part["stock"], part["min_stock"]),
+                status="estoque_baixo" if low else None)
+        set_empty(self.parts_tree,
+                  None if parts else "Nenhuma peça encontrada. Clique em "
+                                     "“Nova peça” para cadastrar.")
 
     def _part_form(self, title, initial=None):
         initial = initial or {}
         data = self.ask(title, [
             ("name", "Nome da peça", "text", None), ("code", "Código", "text", None),
-            ("cost", "Custo (R$)", "text", None), ("sale", "Preço de venda (R$)", "text", None),
+            ("cost", "Custo (R$)", "text", None),
+            ("sale", "Preço de venda (R$)", "text", None),
             ("stock", "Estoque atual", "text", None),
             ("min_stock", "Estoque mínimo", "text", None),
         ], {"name": initial.get("name", ""), "code": initial.get("code", ""),
@@ -1192,53 +2345,95 @@ class App:
 
     def delete_part(self):
         part_id = selected_id(self.parts_tree)
-        if part_id and messagebox.askyesno("Peças", "Excluir esta peça?", parent=self.root):
+        if part_id and messagebox.askyesno("Peças", "Excluir esta peça?",
+                                           parent=self.root):
             self.db.delete_part(part_id)
             self.refresh_all()
 
     # ---------- financeiro ----------
     def _build_finance(self):
         frame = self.tabs["financeiro"]
-        self.finance_summary = ttk.Label(frame, text="", font=("TkDefaultFont", 11))
-        self.finance_summary.pack(anchor="w", padx=8, pady=8)
-        toolbar = ttk.Frame(frame)
-        toolbar.pack(fill="x", padx=8)
-        ttk.Label(toolbar, text="Mostrar:").pack(side="left")
+        cards = tk.Frame(frame, bg=CONTENT_BG)
+        cards.pack(fill="x")
+        self.finance_labels = {}
+        self.finance_captions = {}
+        for col, (key, title, color) in enumerate([
+                ("received", "RECEBIDO NO MÊS", "#16A34A"),
+                ("open", "EM ABERTO", "#D97706"),
+                ("overdue", "VENCIDO", "#DC2626")]):
+            box, value, caption = self._kpi_card(cards, title, color)
+            box.grid(row=0, column=col, sticky="nsew",
+                     padx=(0 if col == 0 else 6, 0 if col == 2 else 6))
+            cards.columnconfigure(col, weight=1, uniform="fin")
+            self.finance_labels[key] = value
+            self.finance_captions[key] = caption
+        self.finance_methods = label(frame, "", size=9, fg=TEXT_SECONDARY,
+                                     bg=CONTENT_BG)
+        self.finance_methods.pack(anchor="w", pady=(10, 0))
+        toolbar = tk.Frame(frame, bg=CONTENT_BG)
+        toolbar.pack(fill="x", pady=(12, 0))
+        label(toolbar, "Mostrar:", fg=TEXT_SECONDARY, bg=CONTENT_BG).pack(
+            side="left", pady=6)
         self.finance_filter = tk.StringVar(value="Todas")
-        combo = ttk.Combobox(toolbar, textvariable=self.finance_filter, state="readonly",
-                             values=["Todas", "Em aberto", "Pagas"], width=14)
-        combo.pack(side="left", padx=4)
+        combo = ttk.Combobox(toolbar, textvariable=self.finance_filter,
+                             state="readonly", values=["Todas", "Em aberto", "Pagas"],
+                             width=16)
+        combo.pack(side="left", padx=8)
         combo.bind("<<ComboboxSelected>>", lambda _e: self.refresh_finance())
-        holder = ttk.Frame(frame)
-        holder.pack(fill="both", expand=True, padx=8, pady=4)
-        self.receivables_tree = make_tree(
-            holder, ["Nº", "Descrição", "Valor", "Vencimento", "Status", "Pago em", "Forma"],
-            [60, 380, 130, 120, 110, 120, 140], height=16)
-        actions = ttk.Frame(frame)
-        actions.pack(fill="x", padx=8, pady=6)
-        ttk.Button(actions, text="Registrar pagamento",
-                   command=self.register_payment).pack(side="left", padx=4)
+        table_card = card(frame)
+        table_card.pack(fill="both", expand=True, pady=(12, 0))
+        holder = tk.Frame(table_card, bg=CARD_BG)
+        holder.pack(fill="both", expand=True, padx=14, pady=14)
+        self.receivables_tree = make_tree(holder, [
+            ("Nº", 60, "center"), ("Descrição", 320, "w", True),
+            ("Valor", 134, "e"), ("Vencimento", 120, "center"),
+            ("Status", 122, "center"), ("Pago em", 120, "center"),
+            ("Forma", 150, "w")], height=14)
+        self.receivables_tree.bind("<Double-Button-1>",
+                                   lambda _e: self.register_payment())
+        actions = tk.Frame(frame, bg=CONTENT_BG)
+        actions.pack(fill="x", pady=(12, 0))
+        ttk.Button(actions, text="Registrar pagamento", style="Primary.TButton",
+                   command=self.register_payment).pack(side="left")
 
     def refresh_finance(self):
         summary = self.db.financial_summary()
-        by_method = " · ".join(
+        self.finance_labels["received"].config(
+            text=format_brl(summary["received_cents"]))
+        self.finance_captions["received"].config(
+            text=f"{summary['received_count']} pagamento(s) no mês")
+        self.finance_labels["open"].config(text=format_brl(summary["open_cents"]))
+        self.finance_captions["open"].config(
+            text=f"{summary['open_count']} conta(s) a receber")
+        self.finance_labels["overdue"].config(
+            text=format_brl(summary["overdue_cents"]))
+        self.finance_captions["overdue"].config(
+            text=f"{summary['overdue_count']} conta(s) vencida(s)")
+        by_method = "   ·   ".join(
             f"{m['payment_method'] or 'Outros'}: {format_brl(m['total'])}"
             for m in summary["by_method"]) or "sem recebimentos no mês"
-        self.finance_summary.config(
-            text=f"Recebido no mês: {format_brl(summary['received_cents'])}"
-                 f" ({summary['received_count']} pagamento(s))   |   "
-                 f"Em aberto: {format_brl(summary['open_cents'])}"
-                 f" ({summary['open_count']})   |   "
-                 f"Vencido: {format_brl(summary['overdue_cents'])}"
-                 f" ({summary['overdue_count']})\nPor forma de pagamento: {by_method}")
+        self.finance_methods.config(
+            text=f"Recebido no mês por forma de pagamento:  {by_method}")
         status_map = {"Todas": None, "Em aberto": "aberto", "Pagas": "pago"}
         self.receivables_tree.delete(*self.receivables_tree.get_children())
-        for rec in self.db.list_receivables(status_map[self.finance_filter.get()]):
-            self.receivables_tree.insert("", "end", iid=str(rec["id"]), values=(
-                f"#{rec['id']}", rec["description"], format_brl(rec["amount_cents"]),
-                format_date_br(rec["due_date"]),
-                "Pago" if rec["status"] == "pago" else "Em aberto",
-                format_date_br(rec["paid_at"]) or "—", rec["payment_method"] or "—"))
+        receivables = self.db.list_receivables(status_map[self.finance_filter.get()])
+        today_iso = date.today().isoformat()
+        for rec in receivables:
+            if rec["status"] == "pago":
+                status, status_text = "pago", "Pago"
+            elif rec["due_date"] and rec["due_date"] < today_iso:
+                status, status_text = "vencido", "Vencido"
+            else:
+                status, status_text = "aberto", "Em aberto"
+            add_row(self.receivables_tree, str(rec["id"]), (
+                f"#{rec['id']}", rec["description"],
+                format_brl(rec["amount_cents"]),
+                format_date_br(rec["due_date"]), status_text,
+                format_date_br(rec["paid_at"]) or "—",
+                rec["payment_method"] or "—"), status=status)
+        set_empty(self.receivables_tree,
+                  None if receivables else "Nenhuma conta a receber aqui. "
+                                           "Entregue uma OS para gerar a cobrança.")
 
     def register_payment(self):
         receivable_id = selected_id(self.receivables_tree)
@@ -1260,92 +2455,148 @@ class App:
     # ---------- relatórios ----------
     def _build_reports(self):
         frame = self.tabs["relatorios"]
-        toolbar = ttk.Frame(frame)
-        toolbar.pack(fill="x", padx=8, pady=8)
+        toolbar = tk.Frame(frame, bg=CONTENT_BG)
+        toolbar.pack(fill="x")
+        label(toolbar, "Período:", fg=TEXT_SECONDARY, bg=CONTENT_BG).pack(
+            side="left", pady=6)
         first, last = month_bounds(date.today().isoformat())
-        ttk.Label(toolbar, text="De:").pack(side="left")
-        self.report_start = tk.StringVar(value=format_date_br(first))
-        ttk.Entry(toolbar, textvariable=self.report_start, width=12).pack(side="left", padx=4)
-        ttk.Label(toolbar, text="Até:").pack(side="left")
-        self.report_end = tk.StringVar(value=format_date_br(last))
-        ttk.Entry(toolbar, textvariable=self.report_end, width=12).pack(side="left", padx=4)
-        ttk.Button(toolbar, text="Gerar relatório", command=self.refresh_reports).pack(
-            side="left", padx=6)
-        self.report_summary = ttk.Label(frame, text="", font=("TkDefaultFont", 11, "bold"))
-        self.report_summary.pack(anchor="w", padx=8, pady=4)
-        ttk.Label(frame, text="Serviços mais vendidos",
-                  font=("TkDefaultFont", 11, "bold")).pack(anchor="w", padx=8)
-        holder = ttk.Frame(frame)
-        holder.pack(fill="both", expand=True, padx=8, pady=2)
-        self.report_services = make_tree(holder, ["Serviço", "Quantidade", "Total"],
-                                         [420, 140, 160], height=8)
-        ttk.Label(frame, text="Clientes que mais retornam",
-                  font=("TkDefaultFont", 11, "bold")).pack(anchor="w", padx=8)
-        holder2 = ttk.Frame(frame)
-        holder2.pack(fill="both", expand=True, padx=8, pady=2)
-        self.report_clients = make_tree(holder2, ["Cliente", "Visitas (OS)", "Total"],
-                                        [420, 140, 160], height=8)
+        self.report_start_var = tk.StringVar(value=format_date_br(first))
+        EntryField(toolbar, textvariable=self.report_start_var, width=13).pack(
+            side="left", padx=(8, 6))
+        label(toolbar, "até", fg=TEXT_SECONDARY, bg=CONTENT_BG).pack(
+            side="left", pady=6)
+        self.report_end_var = tk.StringVar(value=format_date_br(last))
+        EntryField(toolbar, textvariable=self.report_end_var, width=13).pack(
+            side="left", padx=(6, 12))
+        ttk.Button(toolbar, text="Gerar relatório", style="Primary.TButton",
+                   command=self.refresh_reports).pack(side="left")
+
+        summary_card = card(frame)
+        summary_card.pack(fill="x", pady=(14, 0))
+        tk.Frame(summary_card, bg="#16A34A", width=4).pack(side="left", fill="y")
+        summary_inner = tk.Frame(summary_card, bg=CARD_BG)
+        summary_inner.pack(side="left", fill="both", expand=True, padx=16, pady=12)
+        label(summary_inner, "FATURAMENTO RECEBIDO NO PERÍODO", size=9, bold=True,
+              fg=TEXT_MUTED).pack(anchor="w")
+        self.report_summary = label(summary_inner, "—", size=20, bold=True)
+        self.report_summary.pack(anchor="w", pady=(2, 0))
+        self.report_status_line = label(summary_inner, "", size=9,
+                                        fg=TEXT_SECONDARY)
+        self.report_status_line.pack(anchor="w")
+
+        tables = tk.Frame(frame, bg=CONTENT_BG)
+        tables.pack(fill="both", expand=True, pady=(14, 0))
+        tables.rowconfigure(0, weight=1)
+        services_card = card(tables)
+        services_card.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+        tables.columnconfigure(0, weight=1, uniform="reports")
+        card_header(services_card, "Serviços mais vendidos")
+        holder = tk.Frame(services_card, bg=CARD_BG)
+        holder.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        self.report_services = make_tree(holder, [
+            ("Serviço", 250, "w", True), ("Quantidade", 104, "center"),
+            ("Total", 130, "e")], height=10)
+        clients_card = card(tables)
+        clients_card.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+        tables.columnconfigure(1, weight=1, uniform="reports")
+        card_header(clients_card, "Clientes que mais retornam")
+        holder = tk.Frame(clients_card, bg=CARD_BG)
+        holder.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        self.report_clients = make_tree(holder, [
+            ("Cliente", 250, "w", True), ("Visitas (OS)", 110, "center"),
+            ("Total", 130, "e")], height=10)
         self.refresh_reports()
 
     def refresh_reports(self):
         def generate():
-            report = self.db.reports(self.report_start.get(), self.report_end.get())
+            report = self.db.reports(self.report_start_var.get(),
+                                     self.report_end_var.get())
             self.report_summary.config(
-                text=f"Faturamento recebido no período:"
-                     f" {format_brl(report['revenue_cents'])}"
-                     f" ({report['payments']} pagamento(s))")
+                text=f"{format_brl(report['revenue_cents'])}"
+                     f"   ·   {report['payments']} pagamento(s)")
+            status_counts = {row["status"]: row["n"]
+                             for row in report["orders_by_status"]}
+            parts = [f"{OS_STATUS_LABELS.get(status, status)}: {count}"
+                     for status, count in status_counts.items()]
+            self.report_status_line.config(
+                text="Ordens de serviço por status:  " + "   ·   ".join(parts)
+                if parts else "Nenhuma ordem de serviço registrada ainda.")
             self.report_services.delete(*self.report_services.get_children())
             for row in report["top_services"]:
-                self.report_services.insert("", "end", values=(
+                add_row(self.report_services, "", (
                     row["description"], f"{row['qty']:g}",
                     format_brl(row["total_cents"])))
+            set_empty(self.report_services,
+                      None if report["top_services"]
+                      else "Nenhum serviço vendido no período.")
             self.report_clients.delete(*self.report_clients.get_children())
             for row in report["top_clients"]:
-                self.report_clients.insert("", "end", values=(
+                add_row(self.report_clients, "", (
                     row["name"], row["visits"], format_brl(row["total_cents"])))
+            set_empty(self.report_clients,
+                      None if report["top_clients"]
+                      else "Nenhum cliente atendido no período.")
         self.guard(generate)
 
     # ---------- configurações ----------
     def _build_settings(self):
         frame = self.tabs["config"]
         settings = self.db.get_settings()
-        form = ttk.LabelFrame(frame, text="Dados da oficina")
-        form.pack(fill="x", padx=8, pady=8)
+        form_card = card(frame)
+        form_card.pack(fill="x")
+        card_header(form_card, "Dados da oficina",
+                    "aparecem no menu lateral e nos documentos exportados")
+        form = tk.Frame(form_card, bg=CARD_BG)
+        form.pack(fill="x", padx=16, pady=(2, 16))
+        form.columnconfigure(1, weight=1)
         self.settings_vars = {}
-        for row, (key, label) in enumerate([
+        for row, (key, field_label) in enumerate([
                 ("workshop_name", "Nome da oficina"), ("workshop_phone", "Telefone"),
                 ("workshop_address", "Endereço"), ("workshop_document", "CNPJ")]):
-            ttk.Label(form, text=label).grid(row=row, column=0, sticky="e", padx=8, pady=4)
+            label(form, field_label, fg=TEXT_SECONDARY).grid(
+                row=row, column=0, sticky="e", padx=(0, 12), pady=5)
             var = tk.StringVar(value=settings.get(key, ""))
             self.settings_vars[key] = var
-            ttk.Entry(form, textvariable=var, width=60).grid(
-                row=row, column=1, sticky="w", padx=8, pady=4)
-        ttk.Button(form, text="Salvar dados da oficina",
+            EntryField(form, textvariable=var, width=56).grid(
+                row=row, column=1, sticky="ew", pady=5)
+        ttk.Button(form, text="Salvar dados da oficina", style="Primary.TButton",
                    command=self.save_settings).grid(row=4, column=1, sticky="w",
-                                                    padx=8, pady=8)
-        backup = ttk.LabelFrame(frame, text="Banco de dados e backup")
-        backup.pack(fill="x", padx=8, pady=8)
-        ttk.Label(backup, text=f"Banco SQLite atual: {self.db.path}").pack(
-            anchor="w", padx=8, pady=4)
-        buttons = ttk.Frame(backup)
-        buttons.pack(fill="x", padx=8, pady=6)
-        ttk.Button(buttons, text="Fazer backup...", command=self.make_backup).pack(
-            side="left", padx=4)
-        ttk.Button(buttons, text="Restaurar backup...", command=self.restore_backup).pack(
-            side="left", padx=4)
-        ttk.Label(frame, text="Dica: faça backup regularmente e guarde uma cópia fora"
-                  " do computador (pendrive ou nuvem). A restauração substitui todos"
-                  " os dados atuais pelos do arquivo escolhido.",
-                  wraplength=900).pack(anchor="w", padx=8, pady=6)
-        ttk.Label(frame, text=f"C4 Auto Center v{__version__} — Python + SQLite,"
-                  " funciona 100% offline.").pack(anchor="w", padx=8)
+                                                    pady=(10, 0))
+
+        backup_card = card(frame)
+        backup_card.pack(fill="x", pady=(14, 0))
+        card_header(backup_card, "Banco de dados e backup")
+        backup = tk.Frame(backup_card, bg=CARD_BG)
+        backup.pack(fill="x", padx=16, pady=(2, 16))
+        path_box = tk.Frame(backup, bg="#F1F5F9", highlightthickness=1,
+                            highlightbackground=BORDER, highlightcolor=BORDER)
+        path_box.pack(fill="x")
+        label(path_box, f"Banco SQLite atual:  {self.db.path}", size=9,
+              fg=TEXT_SECONDARY, bg="#F1F5F9", wraplength=920).pack(
+                  anchor="w", padx=12, pady=8)
+        buttons = tk.Frame(backup, bg=CARD_BG)
+        buttons.pack(fill="x", pady=(14, 0))
+        ttk.Button(buttons, text="Fazer backup...", style="Primary.TButton",
+                   command=self.make_backup).pack(side="left")
+        ttk.Button(buttons, text="Restaurar backup...", style="Secondary.TButton",
+                   command=self.restore_backup).pack(side="left", padx=8)
+
+        label(frame, "Dica: faça backup regularmente e guarde uma cópia fora do "
+              "computador (pendrive ou nuvem). A restauração substitui todos os "
+              "dados atuais pelos do arquivo escolhido.",
+              size=9, fg=TEXT_MUTED, bg=CONTENT_BG, wraplength=960).pack(
+                  anchor="w", pady=(16, 0))
+        label(frame, f"C4 Auto Center v{__version__} — Python + SQLite, "
+              "funciona 100% offline.", size=9, fg=TEXT_MUTED,
+              bg=CONTENT_BG).pack(anchor="w", pady=(6, 0))
 
     def save_settings(self):
         values = {key: var.get().strip() for key, var in self.settings_vars.items()}
         self.db.save_settings(values)
-        self.header_title.config(
-            text=f"C4 Auto Center — {values.get('workshop_name', '')}")
-        messagebox.showinfo("Configurações", "Dados da oficina salvos.", parent=self.root)
+        self.sidebar_workshop.config(
+            text=values.get("workshop_name") or "Minha oficina")
+        messagebox.showinfo("Configurações", "Dados da oficina salvos.",
+                            parent=self.root)
 
     def make_backup(self):
         path = filedialog.asksaveasfilename(
@@ -1365,8 +2616,8 @@ class App:
             return
         if not messagebox.askyesno(
                 "Restaurar backup",
-                "Isso substitui TODOS os dados atuais pelos dados do backup."
-                " Continuar?", parent=self.root):
+                "Isso substitui TODOS os dados atuais pelos dados do backup. "
+                "Continuar?", parent=self.root):
             return
 
         def restore():
@@ -1374,6 +2625,8 @@ class App:
             settings = self.db.get_settings()
             for key, var in self.settings_vars.items():
                 var.set(settings.get(key, ""))
+            self.sidebar_workshop.config(
+                text=settings.get("workshop_name") or "Minha oficina")
             self.refresh_all()
             messagebox.showinfo("Restaurar backup", "Backup restaurado com sucesso.",
                                 parent=self.root)
