@@ -1,13 +1,14 @@
 """Interface desktop (Tkinter) do C4 Auto Center — somente biblioteca padrão.
 
-v0.2.2: ajustes pedidos pelo usuário — botão "Finalizar e gerar
-cobrança" na última coluna do kanban, células da agenda só com a
-quantidade de agendados e duração do novo agendamento vinda do serviço.
+v0.3.0: orçamento em PDF para entregar ao cliente e botão
+"Gerar relatório" com escolha do tipo de relatório (PDF ou CSV).
 """
 from __future__ import annotations
 
 import calendar as calendar_module
 import os
+import subprocess
+import sys
 import tkinter as tk
 import tkinter.font as tkfont
 from datetime import date, timedelta
@@ -15,12 +16,19 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import __version__
 from .database import OS_COLUMNS, OS_STATUS_LABELS, QUOTE_STATUS_LABELS
-from .exporter import export_quote_html, export_service_order_html
+from .exporter import (
+    export_quote_html,
+    export_quote_pdf,
+    export_service_order_html,
+    suggested_quote_pdf_filename,
+)
+from .reports import REPORT_TYPES, build_report, generate_report, suggested_filename
 from .utils import (
     ValidationError,
     format_brl,
     format_date_br,
     month_bounds,
+    parse_date,
     parse_int,
     parse_money,
 )
@@ -93,12 +101,12 @@ PAGES = [
 PAGE_SUBTITLES = {
     "agenda": "Agendamentos por semana ou mês — clique em um dia para ver os horários",
     "os": "Arraste os cartões ou use os botões de cada ordem de serviço",
-    "orcamentos": "Ao aprovar um orçamento, a ordem de serviço é gerada automaticamente",
+    "orcamentos": "Gere o PDF para entregar ao cliente; ao aprovar, a OS é gerada automaticamente",
     "servicos": "Catálogo de serviços e preços da oficina",
     "clientes": "Cadastro de clientes, veículos e histórico de atendimentos",
     "pecas": "Controle de peças, custos, preços de venda e estoque mínimo",
     "financeiro": "Contas a receber geradas na entrega das ordens de serviço",
-    "relatorios": "Faturamento do período, serviços mais vendidos e clientes frequentes",
+    "relatorios": "Prévia do período e geração de relatórios em PDF ou planilha (CSV)",
     "config": "Dados da oficina, backup e restauração do banco de dados",
 }
 
@@ -785,6 +793,27 @@ class App:
         except Exception as exc:  # pragma: no cover - proteção da UI
             messagebox.showerror("Erro inesperado", str(exc), parent=self.root)
         return None
+
+    def open_generated_file(self, path, parent=None):
+        """Oferece abrir o arquivo gerado no programa padrão do sistema."""
+        parent = parent or self.root
+        if not messagebox.askyesno(
+                "Arquivo gerado",
+                f"Arquivo gerado com sucesso:\n{path}\n\nAbrir agora?",
+                parent=parent):
+            return
+        try:
+            if os.name == "nt":
+                os.startfile(path)  # noqa: S606 - abrir documento do usuário
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", path])
+            else:
+                subprocess.Popen(["xdg-open", path])
+        except OSError as exc:
+            messagebox.showwarning(
+                "Abrir arquivo",
+                f"Não consegui abrir automaticamente ({exc}).\n"
+                f"O arquivo está salvo em:\n{path}", parent=parent)
 
     def ask(self, title, fields, initial=None, on_change=None):
         return FormDialog(self.root, title, fields, initial,
@@ -1782,7 +1811,8 @@ class App:
         frame = self.tabs["orcamentos"]
         toolbar = tk.Frame(frame, bg=CONTENT_BG)
         toolbar.pack(fill="x")
-        label(toolbar, "Clique duas vezes em um orçamento para ver os itens.",
+        label(toolbar, "Selecione um orçamento e clique em Gerar PDF para "
+                       "entregar ao cliente.",
               fg=TEXT_SECONDARY, bg=CONTENT_BG).pack(side="left", pady=6)
         ttk.Button(toolbar, text="Novo orçamento", style="Primary.TButton",
                    command=self.new_quote).pack(side="right")
@@ -1801,8 +1831,11 @@ class App:
         actions.pack(fill="x", pady=(12, 0))
         ttk.Button(actions, text="Detalhes / itens", style="Secondary.TButton",
                    command=self.quote_detail_selected).pack(side="left")
-        ttk.Button(actions, text="Aprovar (gera OS)", style="Primary.TButton",
-                   command=self.approve_selected_quote).pack(side="left", padx=8)
+        ttk.Button(actions, text="Gerar PDF", style="Primary.TButton",
+                   command=lambda: self.generate_quote_pdf()).pack(
+                       side="left", padx=8)
+        ttk.Button(actions, text="Aprovar (gera OS)", style="Secondary.TButton",
+                   command=self.approve_selected_quote).pack(side="left")
         ttk.Button(actions, text="Excluir", style="Danger.TButton",
                    command=self.delete_selected_quote).pack(side="left")
 
@@ -1861,7 +1894,7 @@ class App:
         dialog = tk.Toplevel(self.root)
         dialog.title(f"Orçamento #{quote_id} — {quote['status_label']}")
         dialog.configure(bg=CONTENT_BG)
-        dialog.geometry("840x600")
+        dialog.geometry("920x620")
         dialog.minsize(720, 520)
         dialog.transient(self.root)
         body = tk.Frame(dialog, bg=CONTENT_BG)
@@ -1984,11 +2017,15 @@ class App:
             if path:
                 self.guard(save_quote)
                 export_quote_html(self.db, quote_id, path)
-                messagebox.showinfo("Exportar", f"Arquivo gerado:\n{path}",
-                                    parent=dialog)
+                self.open_generated_file(path, parent=dialog)
 
+        ttk.Button(buttons, text="Gerar PDF", style="Primary.TButton",
+                   command=lambda: self.generate_quote_pdf(
+                       quote_id, parent=dialog, before=save_quote)).pack(
+                           side="left")
         ttk.Button(buttons, text="Exportar/imprimir (HTML)",
-                   style="Secondary.TButton", command=export).pack(side="left")
+                   style="Secondary.TButton", command=export).pack(
+                       side="left", padx=(8, 0))
         ttk.Button(buttons, text="Aprovar (gera OS)", style="Primary.TButton",
                    command=approve).pack(side="right")
         ttk.Button(buttons, text="Salvar", style="Secondary.TButton",
@@ -1998,6 +2035,43 @@ class App:
                    command=dialog.destroy).pack(side="right", padx=(0, 8))
         center_window(dialog, self.root)
         return dialog
+
+    def generate_quote_pdf(self, quote_id=None, parent=None, before=None):
+        """Gera o PDF do orçamento selecionado para entregar ao cliente."""
+        parent = parent or self.root
+        if quote_id is None:
+            quote_id = selected_id(self.quotes_tree)
+        if not quote_id:
+            messagebox.showinfo(
+                "Orçamentos",
+                "Selecione um orçamento na tabela para gerar o PDF dele.",
+                parent=parent)
+            return None
+        quote = self.db.get_quote(quote_id)
+        if not quote:
+            messagebox.showwarning("Orçamentos", "Orçamento não encontrado.",
+                                   parent=parent)
+            return None
+        path = filedialog.asksaveasfilename(
+            parent=parent, title="Salvar orçamento em PDF",
+            defaultextension=".pdf",
+            initialfile=suggested_quote_pdf_filename(self.db, quote_id),
+            filetypes=[("PDF", "*.pdf")])
+        if not path:
+            return None
+        try:
+            if before is not None:
+                before()
+            export_quote_pdf(self.db, quote_id, path)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(
+                "Gerar PDF",
+                f"Não consegui gerar o PDF do orçamento:\n{exc}",
+                parent=parent)
+            return None
+        self.refresh_all()
+        self.open_generated_file(path, parent=parent)
+        return path
 
     def approve_selected_quote(self):
         quote_id = selected_id(self.quotes_tree)
@@ -2508,8 +2582,14 @@ class App:
         self.report_end_var = tk.StringVar(value=format_date_br(last))
         EntryField(toolbar, textvariable=self.report_end_var, width=13).pack(
             side="left", padx=(6, 12))
-        ttk.Button(toolbar, text="Gerar relatório", style="Primary.TButton",
+        ttk.Button(toolbar, text="Atualizar prévia", style="Secondary.TButton",
                    command=self.refresh_reports).pack(side="left")
+        ttk.Button(toolbar, text="Gerar relatório", style="Primary.TButton",
+                   command=self.generate_report_dialog).pack(
+                       side="left", padx=(8, 0))
+        label(toolbar, "Escolha o tipo, o período e o formato (PDF ou CSV).",
+              size=9, fg=TEXT_MUTED, bg=CONTENT_BG).pack(
+                  side="left", padx=(14, 0), pady=6)
 
         summary_card = card(frame)
         summary_card.pack(fill="x", pady=(14, 0))
@@ -2549,8 +2629,13 @@ class App:
 
     def refresh_reports(self):
         def generate():
-            report = self.db.reports(self.report_start_var.get(),
-                                     self.report_end_var.get())
+            start = parse_date(self.report_start_var.get())
+            end = parse_date(self.report_end_var.get())
+            if start > end:
+                raise ValidationError(
+                    "Período inválido: a data inicial é maior que a data "
+                    "final. Confira as datas e tente de novo.")
+            report = self.db.reports(start, end)
             self.report_summary.config(
                 text=f"{format_brl(report['revenue_cents'])}"
                      f"   ·   {report['payments']} pagamento(s)")
@@ -2577,6 +2662,131 @@ class App:
                       None if report["top_clients"]
                       else "Nenhum cliente atendido no período.")
         self.guard(generate)
+
+    def generate_report_dialog(self):
+        """Diálogo de escolha: qual relatório, período e formato."""
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Gerar relatório")
+        dialog.configure(bg=CARD_BG)
+        dialog.geometry("660x700")
+        dialog.minsize(600, 640)
+        dialog.transient(self.root)
+        body = tk.Frame(dialog, bg=CARD_BG)
+        body.pack(fill="both", expand=True, padx=24, pady=20)
+        label(body, "Gerar relatório", size=15, bold=True).pack(anchor="w")
+        label(body, "Escolha qual relatório gerar, o período e o formato "
+                    "do arquivo.", size=9, fg=TEXT_MUTED).pack(
+                        anchor="w", pady=(2, 14))
+
+        label(body, "Tipo de relatório", size=10, bold=True,
+              fg=TEXT_SECONDARY).pack(anchor="w", pady=(0, 6))
+        type_var = tk.StringVar(value=REPORT_TYPES[0][0])
+        options_frame = tk.Frame(body, bg=CARD_BG, highlightthickness=1,
+                                 highlightbackground=BORDER,
+                                 highlightcolor=BORDER)
+        options_frame.pack(fill="x")
+        radio_style = {"bg": CARD_BG, "fg": TEXT, "font": F(10, bold=True),
+                       "activebackground": CARD_BG, "selectcolor": CARD_BG,
+                       "highlightthickness": 0, "anchor": "w", "cursor": "hand2"}
+        for key, title, description, uses_period in REPORT_TYPES:
+            row = tk.Frame(options_frame, bg=CARD_BG)
+            row.pack(fill="x", padx=12, pady=3)
+            tk.Radiobutton(row, text=title, variable=type_var, value=key,
+                           **radio_style).pack(anchor="w")
+            label(row, description + ("" if uses_period else
+                                      "  (situação atual, sem período)"),
+                  size=9, fg=TEXT_MUTED).pack(anchor="w", padx=(24, 0))
+
+        period_frame = tk.Frame(body, bg=CARD_BG)
+        period_frame.pack(fill="x", pady=(16, 0))
+        label(period_frame, "Período", size=10, bold=True,
+              fg=TEXT_SECONDARY).pack(side="left", pady=6)
+        start_var = tk.StringVar(value=self.report_start_var.get())
+        start_field = EntryField(period_frame, textvariable=start_var, width=13)
+        start_field.pack(side="left", padx=(12, 6))
+        label(period_frame, "até", fg=TEXT_SECONDARY).pack(side="left", pady=6)
+        end_var = tk.StringVar(value=self.report_end_var.get())
+        end_field = EntryField(period_frame, textvariable=end_var, width=13)
+        end_field.pack(side="left", padx=(6, 12))
+        period_note = label(period_frame, "", size=9, fg=TEXT_MUTED)
+        period_note.pack(side="left", pady=6)
+
+        format_frame = tk.Frame(body, bg=CARD_BG)
+        format_frame.pack(fill="x", pady=(14, 0))
+        label(format_frame, "Formato", size=10, bold=True,
+              fg=TEXT_SECONDARY).pack(side="left", pady=4)
+        format_var = tk.StringVar(value="pdf")
+        for value, text in (("pdf", "PDF (para imprimir/entregar)"),
+                            ("csv", "CSV (planilha, abre no Excel)")):
+            tk.Radiobutton(format_frame, text=text, variable=format_var,
+                           value=value, **{**radio_style,
+                                           "font": F(10)}).pack(
+                                               side="left", padx=(12, 0))
+
+        uses_period_by_key = {item[0]: item[3] for item in REPORT_TYPES}
+
+        def sync_period(*_args):
+            uses = uses_period_by_key.get(type_var.get(), True)
+            state = "normal" if uses else "disabled"
+            start_field.entry.configure(state=state)
+            end_field.entry.configure(state=state)
+            period_note.configure(
+                text="" if uses else "Este relatório usa a situação atual.")
+        type_var.trace_add("write", sync_period)
+        sync_period()
+
+        buttons = tk.Frame(body, bg=CARD_BG)
+        buttons.pack(side="bottom", fill="x", pady=(18, 0))
+
+        def generate():
+            key = type_var.get()
+            fmt = format_var.get()
+            try:
+                preview = build_report(self.db, key, start_var.get(),
+                                       end_var.get())
+            except ValidationError as exc:
+                messagebox.showwarning("Verifique os dados", str(exc),
+                                       parent=dialog)
+                return
+            path = filedialog.asksaveasfilename(
+                parent=dialog, title="Salvar relatório",
+                defaultextension=f".{fmt}",
+                initialfile=suggested_filename(preview, fmt),
+                filetypes=[("PDF", "*.pdf")] if fmt == "pdf"
+                else [("Planilha CSV", "*.csv")])
+            if not path:
+                return
+            try:
+                generate_report(self.db, key, start_var.get(), end_var.get(),
+                                fmt, path)
+            except (OSError, ValueError) as exc:
+                messagebox.showerror(
+                    "Gerar relatório",
+                    f"Não consegui gerar o relatório:\n{exc}", parent=dialog)
+                return
+            # Mantém a prévia da aba coerente com o período gerado.
+            if preview["uses_period"]:
+                self.report_start_var.set(start_var.get())
+                self.report_end_var.set(end_var.get())
+                self.refresh_reports()
+            dialog.destroy()
+            self.open_generated_file(path)
+
+        ttk.Button(buttons, text="Cancelar", style="Secondary.TButton",
+                   command=dialog.destroy).pack(side="right", padx=(8, 0))
+        ttk.Button(buttons, text="Gerar relatório", style="Primary.TButton",
+                   command=generate).pack(side="right")
+        dialog.bind("<Escape>", lambda _e: dialog.destroy())
+        center_window(dialog, self.root)
+        # Referências para testes de fumaça dirigirem o diálogo.
+        dialog.report_type_var = type_var
+        dialog.report_format_var = format_var
+        dialog.report_start_var = start_var
+        dialog.report_end_var = end_var
+        dialog.generate = generate
+        self._report_dialog = dialog
+        dialog.grab_set()
+        return dialog
 
     # ---------- configurações ----------
     def _build_settings(self):

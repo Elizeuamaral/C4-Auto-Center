@@ -6,7 +6,7 @@ uso apenas em computador. Funciona 100% offline, sem mensalidade de servidor.
 - **Linguagem:** Python 3 (somente biblioteca padrão — sem `pip install`)
 - **Interface:** Tkinter
 - **Banco de dados:** SQLite local, criado automaticamente na primeira execução
-- **Versão:** 0.2.2 (ajustes de kanban, agenda e duração do agendamento)
+- **Versão:** 0.3.0 (orçamento em PDF e relatórios geráveis em PDF/CSV)
 
 ## Como rodar
 
@@ -16,7 +16,7 @@ Pré-requisito: Python 3.10 ou superior instalado
 
 ### Windows
 
-1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.2.2-Windows.zip`
+1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.3.0-Windows.zip`
    (ou clone este repositório). Não abra os arquivos de dentro do zip,
    sem extrair.
 2. Dê duplo clique em **"2 - ABRIR C4 Auto Center.bat"** para o uso normal,
@@ -82,7 +82,7 @@ Para usar outro caminho: `python main.py --db caminho\do\banco.db`.
 fora do computador (pendrive ou nuvem). "Restaurar backup..." substitui os
 dados atuais pelos do arquivo escolhido.
 
-## Funcionalidades (v0.2.2)
+## Funcionalidades (v0.3.0)
 
 1. **Painel do dia** — agendamentos de hoje, veículos na oficina (OS abertas),
    orçamentos aguardando aprovação, faturamento recebido no mês e alerta de
@@ -103,7 +103,13 @@ dados atuais pelos do arquivo escolhido.
    OS com itens de serviços e peças, desconto e total.
 4. **Orçamentos** — itens do catálogo, validade, status
    (rascunho/enviado/aprovado/recusado/vencido), desconto e total;
-   **aprovar converte em OS** automaticamente.
+   **aprovar converte em OS** automaticamente. O botão **"Gerar PDF"**
+   (na tela de Orçamentos e dentro do detalhe do orçamento) gera um PDF A4
+   apresentável para **entregar ao cliente**: dados da oficina, cliente e
+   veículo, itens, subtotal, desconto, total em destaque, condições e linha
+   de assinatura/aprovação. O nome sugerido é
+   `Orcamento-0001-NomeCliente.pdf`; depois de gerar, o sistema oferece
+   abrir o arquivo.
 5. **Serviços e preços** — tabela (sem tags) com CRUD: nome, categoria,
    preço, tempo estimado e descrição. Já vem com catálogo padrão de serviços.
 6. **Clientes e veículos** — tabelas com CRUD e busca por nome/placa; ao
@@ -113,8 +119,15 @@ dados atuais pelos do arquivo escolhido.
    estoque mínimo; usar peça na OS baixa o estoque (remover devolve).
 8. **Financeiro básico** — contas a receber das OS entregues, registro de
    pagamento (Pix, cartão, dinheiro, boleto) e resumo do mês com vencidos.
-9. **Relatórios** — faturamento recebido por período, serviços mais vendidos
-   e clientes que mais retornam.
+9. **Relatórios** — prévia do período na aba e botão **"Gerar relatório"**,
+   que abre a escolha do tipo de relatório, do período (padrão: mês atual)
+   e do formato (**PDF** para imprimir/entregar ou **CSV** para planilha).
+   Relatórios disponíveis: faturamento do período (recebido, em aberto,
+   vencido e por forma de pagamento), serviços mais vendidos, clientes que
+   mais retornam, ordens de serviço do período, contas a receber e vencidas
+   (situação atual), peças em estoque e estoque baixo (situação atual) e
+   agendamentos do período. Período sem registros gera documento informando
+   que não há registros.
 10. **Configurações** — dados da oficina, backup e restauração do SQLite.
 11. **Busca global** por cliente, placa ou número da OS.
 12. **Exportar/imprimir** OS e orçamento como arquivo HTML local (abre no
@@ -132,10 +145,13 @@ LEIA-ME-TESTE.txt           # passo a passo de abertura no Windows
 c4_auto_center/
     database.py             # camada de dados e regras de negócio (SQLite)
     app.py                  # interface Tkinter
-    exporter.py             # exportação de OS/orçamento em HTML
+    exporter.py             # exportação de OS/orçamento em HTML e PDF
+    pdf.py                  # escritor de PDF A4 (só biblioteca padrão)
+    reports.py              # relatórios geráveis (PDF/CSV)
     utils.py                # moeda BRL, datas, placas, validações
 tests/
     test_core.py            # testes automatizados (unittest)
+    test_pdf_reports.py     # testes do PDF do orçamento e dos relatórios
 ```
 
 ## Testes
@@ -147,8 +163,9 @@ python -m unittest discover -s tests -v
 Os testes cobrem: cliente/veículo e histórico, catálogo de serviços,
 agendamento com conflito, check-in virando OS, avanço no kanban, orçamento
 aprovado virando OS, entrega gerando conta a receber e pagamento, baixa de
-estoque, painel/relatórios/busca, backup/restauração, dados de demonstração
-e exportação HTML.
+estoque, painel/relatórios/busca, backup/restauração, dados de demonstração,
+exportação HTML, PDF do orçamento (arquivo %PDF, textos, total e quebra de
+página) e os sete relatórios (totais, período vazio, PDF e CSV).
 
 ## Gerar um executável .exe (opcional, para vender)
 
@@ -172,7 +189,7 @@ Protótipo navegável aprovado por Elizeu em 2026-12-12, incluindo os ajustes:
 histórico de clientes/veículos e serviços/preços em tabela (sem tags), OS em
 kanban e agenda em calendário semana/mês.
 
-### Etapa 2 — Desenvolvimento ✅ v0.2.2
+### Etapa 2 — Desenvolvimento ✅ v0.3.0
 
 Sistema em Python + SQLite, apenas para computador, publicado no repositório
 `C4-Auto-Center` do GitHub. A v0.1.0 foi validada funcional no Windows;
@@ -183,8 +200,22 @@ computadores com o gerenciador `py` mas sem Python instalado. A v0.2.2
 aplicou três ajustes pedidos no teste: botão "Finalizar e gerar cobrança"
 na última coluna do kanban, células da agenda só com a quantidade de
 agendados e duração do novo agendamento vinda do serviço selecionado.
+A v0.3.0 adicionou o orçamento em PDF para entregar ao cliente e o botão
+"Gerar relatório" com escolha do tipo de relatório em PDF ou CSV.
 
 ## Changelog
+
+### v0.3.0 — Orçamento em PDF e relatórios geráveis
+- Orçamentos: botão **"Gerar PDF"** na tela de Orçamentos (orçamento
+  selecionado) e dentro do detalhe do orçamento; PDF A4 com marca e dados
+  da oficina, cliente/veículo, itens, desconto, total em destaque,
+  condições e assinaturas, com quebra de página para muitos itens
+- Relatórios: botão **"Gerar relatório"** funcionando, com diálogo para
+  escolher o tipo (faturamento, serviços mais vendidos, clientes que mais
+  retornam, ordens de serviço, contas a receber/vencidas, estoque/estoque
+  baixo e agendamentos), o período e o formato **PDF ou CSV**; a prévia da
+  aba continua como "Atualizar prévia"
+- Escritor de PDF próprio (`pdf.py`), só com a biblioteca padrão
 
 ### v0.2.2 — Ajustes de kanban, agenda e agendamento
 - Kanban: em **Pronto p/ retirada**, "Avançar" vira
@@ -230,5 +261,6 @@ agendados e duração do novo agendamento vinda do serviço selecionado.
 - [x] Layout comercial — v0.2.0
 - [x] Correção de abertura no Windows — v0.2.1
 - [x] Ajustes de kanban/agenda/agendamento — v0.2.2
+- [x] Orçamento em PDF e relatórios geráveis — v0.3.0
 - [ ] Validação do novo layout no computador do Elizeu (Windows)
 - [ ] Empacotamento .exe para venda

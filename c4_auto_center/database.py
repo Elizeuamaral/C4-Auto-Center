@@ -951,14 +951,20 @@ class Database:
                GROUP BY i.description ORDER BY qty DESC, total_cents DESC LIMIT 10""",
             (start_iso, end_iso),
         )
+        # Total em ordens (itens menos desconto), coerente com o relatório
+        # "Clientes que mais retornam" gerado em PDF/CSV.
         top_clients = self._rows(
             """SELECT c.name, COUNT(o.id) AS visits,
-                      COALESCE(SUM(r.amount_cents),0) AS total_cents
+                      COALESCE((SELECT SUM(i.qty * i.unit_cents)
+                                FROM os_items i
+                                JOIN service_orders o2 ON o2.id = i.os_id
+                                WHERE o2.client_id = c.id
+                                  AND o2.opened_at BETWEEN ? AND ?), 0)
+                      - COALESCE(SUM(o.discount_cents), 0) AS total_cents
                FROM clients c JOIN service_orders o ON o.client_id = c.id
-               LEFT JOIN receivables r ON r.os_id = o.id
                WHERE o.opened_at BETWEEN ? AND ?
                GROUP BY c.id ORDER BY visits DESC, total_cents DESC LIMIT 10""",
-            (start_iso, end_iso),
+            (start_iso, end_iso, start_iso, end_iso),
         )
         orders_by_status = self._rows(
             "SELECT status, COUNT(*) AS n FROM service_orders GROUP BY status"
