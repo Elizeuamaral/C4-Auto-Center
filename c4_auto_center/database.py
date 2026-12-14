@@ -384,6 +384,21 @@ class Database:
     def get_service(self, service_id):
         return self._one("SELECT * FROM services WHERE id=?", (service_id,))
 
+    def service_duration(self, service_id, default=60):
+        """Tempo estimado do serviço (min) para preencher o agendamento.
+
+        Sem serviço, serviço inexistente ou tempo inválido, devolve o padrão.
+        """
+        if not service_id:
+            return int(default or 60)
+        service = self.get_service(service_id)
+        duration = (service or {}).get("duration_min")
+        try:
+            duration = int(duration)
+        except (TypeError, ValueError):
+            return int(default or 60)
+        return duration if duration > 0 else int(default or 60)
+
     def create_part(self, name, code="", cost_cents=0, sale_cents=0, stock=0, min_stock=0):
         name = self._require(name, "o nome da peça")
         if min(cost_cents, sale_cents, stock, min_stock) < 0:

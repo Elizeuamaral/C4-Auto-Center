@@ -1,4 +1,4 @@
-C4 AUTO CENTER v0.2.1 - TESTE RAPIDO NO WINDOWS
+C4 AUTO CENTER v0.2.2 - TESTE RAPIDO NO WINDOWS
 ================================================
 
 1. Descompacte o zip (botao direito no arquivo > Extrair tudo).
@@ -35,3 +35,12 @@ gerenciador "py", sem nenhum Python dentro dele - e o erro
 
 Se aparecer qualquer outra mensagem de erro, tire um print da
 janela e envie para o C4.
+
+NOVIDADES DA v0.2.2 (ajustes pedidos no teste):
+- Ordens de servico: na coluna "Pronto p/ retirada", o botao
+  "Finalizar e gerar cobranca" entrega a OS e gera a cobranca
+  no Financeiro.
+- Agenda: nos dias do calendario aparece so a quantidade de
+  clientes agendados; os dados ficam na tabela abaixo.
+- Novo agendamento: ao selecionar o servico, a duracao ja vem
+  preenchida com o tempo estimado dele (pode editar depois).

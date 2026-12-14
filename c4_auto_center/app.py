@@ -1,8 +1,8 @@
 """Interface desktop (Tkinter) do C4 Auto Center — somente biblioteca padrão.
 
-v0.2.0: reformulação visual (menu lateral escuro, cartões, tabelas
-estilizadas, calendário e kanban redesenhados) preservando todas as
-funcionalidades e o banco de dados da v0.1.0.
+v0.2.2: ajustes pedidos pelo usuário — botão "Finalizar e gerar
+cobrança" na última coluna do kanban, células da agenda só com a
+quantidade de agendados e duração do novo agendamento vinda do serviço.
 """
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ PAGES = [
 ]
 PAGE_SUBTITLES = {
     "agenda": "Agendamentos por semana ou mês — clique em um dia para ver os horários",
-    "os": "Arraste os cartões entre as colunas ou use os botões Avançar e Voltar",
+    "os": "Arraste os cartões ou use os botões de cada ordem de serviço",
     "orcamentos": "Ao aprovar um orçamento, a ordem de serviço é gerada automaticamente",
     "servicos": "Catálogo de serviços e preços da oficina",
     "clientes": "Cadastro de clientes, veículos e histórico de atendimentos",
@@ -437,9 +437,13 @@ def status_pill(parent, text, status, bg=CARD_BG):
 
 
 class FormDialog(tk.Toplevel):
-    """Diálogo de formulário genérico. fields: (chave, rótulo, tipo, opções)."""
+    """Diálogo de formulário genérico. fields: (chave, rótulo, tipo, opções).
 
-    def __init__(self, parent, title, fields, initial=None):
+    on_change: dict opcional {chave: função(vars)} chamado quando o campo
+    muda (ex.: selecionar o serviço preenche a duração do agendamento).
+    """
+
+    def __init__(self, parent, title, fields, initial=None, on_change=None):
         super().__init__(parent)
         self.title(title)
         self.configure(bg=CARD_BG)
@@ -464,6 +468,9 @@ class FormDialog(tk.Toplevel):
             else:
                 widget = EntryField(body, textvariable=var, width=44)
             widget.grid(row=row, column=1, sticky="ew", pady=5)
+            if on_change and key in on_change:
+                callback = on_change[key]
+                var.trace_add("write", lambda *_a, cb=callback: cb(self.vars))
             if first_widget is None:
                 first_widget = widget
         buttons = tk.Frame(body, bg=CARD_BG)
@@ -779,8 +786,9 @@ class App:
             messagebox.showerror("Erro inesperado", str(exc), parent=self.root)
         return None
 
-    def ask(self, title, fields, initial=None):
-        return FormDialog(self.root, title, fields, initial).result
+    def ask(self, title, fields, initial=None, on_change=None):
+        return FormDialog(self.root, title, fields, initial,
+                          on_change=on_change).result
 
     def client_options(self):
         clients = self.db.list_clients()
@@ -1129,7 +1137,7 @@ class App:
         self.agenda_day_card.pack_configure(fill="both", expand=not month_mode)
         for row, week in enumerate(weeks, start=1):
             self.calendar_frame.rowconfigure(
-                row, weight=1, minsize=60 if month_mode else 170)
+                row, weight=1, minsize=54 if month_mode else 118)
             for col, day in enumerate(week):
                 self._calendar_cell(row, col, day, by_day.get(day.isoformat(), []),
                                     today, month_mode)
@@ -1180,42 +1188,25 @@ class App:
                            fg=TEXT if in_month else TEXT_MUTED)
             number.pack(side="left")
             widgets.append(number)
+        # Célula do dia: SOMENTE a quantidade de clientes agendados.
+        # Os nomes/horários ficam na tabela abaixo do calendário.
         if appointments:
-            count = label(top, f"{len(appointments)}", size=9, bold=True,
-                          fg=TEXT_MUTED, bg=bg)
-            count.pack(side="right", pady=(2, 0))
-            widgets.append(count)
-        if month_mode:
-            # no máximo 2 linhas: 2 agendamentos, ou 1 + "+N agendamento(s)"
-            max_events = 2 if len(appointments) <= 2 else 1
-        else:
-            max_events = 4
-        for appt in appointments[:max_events]:
-            fg, tint, _strong = STATUS_STYLES.get(
-                appt["status"], (TEXT_SECONDARY, "#EEF2F7", TEXT_MUTED))
+            total = len(appointments)
+            badge_text = "1 agendado" if total == 1 else f"{total} agendados"
+            badge_fg, badge_bg, _strong = STATUS_STYLES["agendado"]
             if not in_month:
-                fg, tint = TEXT_MUTED, "#EEF2F7"
-            parts = appt["client_name"].split()
-            short_name = parts[0]
-            if len(parts) > 1 and self.root.winfo_width() >= 1200:
-                short_name += f" {parts[-1][0]}."
-            pill = tk.Label(cell, text=f"{appt['time']}  {short_name}", font=F(9),
-                            fg=fg, bg=tint, anchor="w", padx=4, pady=1)
-            pill.pack(fill="x", padx=6, pady=(0, 2))
-            widgets.append(pill)
-            if not month_mode and appt.get("service_name"):
-                service_text = appt["service_name"]
-                if len(service_text) > 16:
-                    service_text = service_text[:15] + "…"
-                service = label(cell, service_text, size=9, fg=TEXT_MUTED, bg=bg)
-                service.pack(fill="x", padx=12, pady=(0, 4))
-                widgets.append(service)
-        extra = len(appointments) - max_events
-        if extra > 0:
-            more = label(cell, f"+{extra} mais", size=9, italic=True,
-                         fg=TEXT_MUTED, bg=bg)
-            more.pack(anchor="w", padx=8)
-            widgets.append(more)
+                badge_fg, badge_bg = TEXT_MUTED, "#EEF2F7"
+            badge = tk.Label(cell, text=badge_text,
+                             font=F(10 if month_mode else 11, bold=True),
+                             fg=badge_fg, bg=badge_bg, anchor="center",
+                             padx=8, pady=3 if month_mode else 5)
+            badge.pack(fill="x", padx=8, pady=(6, 8) if month_mode else (14, 10))
+            widgets.append(badge)
+        elif not month_mode:
+            empty = label(cell, "Sem agendamentos", size=9, italic=True,
+                          fg=TEXT_MUTED, bg=bg, anchor="center")
+            empty.pack(fill="x", padx=8, pady=(14, 10))
+            widgets.append(empty)
 
         def on_click(_event=None, d=day):
             self._select_day(d)
@@ -1261,6 +1252,15 @@ class App:
         for service in services:
             service_map[f"{service['name']} — {format_brl(service['price_cents'])}"] = \
                 service["id"]
+
+        def fill_duration(vars_):
+            # Ao selecionar/trocar o serviço, a duração vem do tempo
+            # estimado do catálogo; continua editável manualmente depois.
+            service_id = service_map.get(vars_["service"].get())
+            vars_["duration"].set(str(self.db.service_duration(service_id)))
+
+        first_service = next((label for label in service_map
+                              if service_map[label] is not None), "(nenhum)")
         data = self.ask("Novo agendamento", [
             ("client", "Cliente", "combo", list(client_map)),
             ("vehicle", "Veículo", "combo", ["(nenhum)"] + list(vehicle_map)),
@@ -1271,9 +1271,12 @@ class App:
             ("responsible", "Responsável", "text", None),
             ("notes", "Observações", "text", None),
         ], {"client": next(iter(client_map)), "vehicle": "(nenhum)",
-            "service": "(nenhum)",
+            "service": first_service,
             "date": format_date_br(self.selected_day.isoformat()),
-            "time": "09:00", "duration": "60"})
+            "time": "09:00",
+            "duration": str(self.db.service_duration(
+                service_map.get(first_service)))},
+            on_change={"service": fill_duration})
         if not data:
             return
 
@@ -1445,13 +1448,23 @@ class App:
         small_button(buttons, "Voltar",
                      lambda oid=order["id"]: self._move_os(oid, -1)).pack(
                          side="left", fill="x", expand=True)
-        small_button(buttons, "Avançar",
-                     lambda oid=order["id"]: self._move_os(oid, 1),
-                     primary=True).pack(side="left", fill="x", expand=True,
-                                        padx=(6, 0))
-        small_button(body, "Detalhes",
-                     lambda oid=order["id"]: self.os_detail(oid)).pack(
-                         fill="x", pady=(6, 0))
+        if order["status"] == "pronto":
+            # Última coluna: sem "Avançar". O botão de finalizar ocupa a
+            # largura toda do cartão para o rótulo longo caber sem cortar.
+            small_button(buttons, "Detalhes",
+                         lambda oid=order["id"]: self.os_detail(oid)).pack(
+                             side="left", fill="x", expand=True, padx=(6, 0))
+            small_button(body, "Finalizar e gerar cobrança",
+                         lambda o=dict(order): self._finalize_os(o),
+                         primary=True).pack(fill="x", pady=(6, 0))
+        else:
+            small_button(buttons, "Avançar",
+                         lambda oid=order["id"]: self._move_os(oid, 1),
+                         primary=True).pack(side="left", fill="x", expand=True,
+                                            padx=(6, 0))
+            small_button(body, "Detalhes",
+                         lambda oid=order["id"]: self.os_detail(oid)).pack(
+                             fill="x", pady=(6, 0))
         wrap_labels = [client_label] + ([problem_label]
                                         if order.get("problem") else [])
         last_width = [0]
@@ -1513,6 +1526,33 @@ class App:
             if order and order["status"] != status:
                 self.guard(lambda: (self.db.move_service_order(os_id, status),
                                     self.refresh_all()))
+
+    def _finalize_os(self, order):
+        """Finaliza a OS em 'Pronto p/ retirada' e gera a cobrança.
+
+        deliver_service_order é idempotente: repetir não duplica a conta
+        a receber. Depois de finalizar, o cartão sai do kanban.
+        """
+        os_id = order["id"]
+        confirmed = messagebox.askyesno(
+            "Finalizar e gerar cobrança",
+            f"Finalizar a OS #{os_id} de {order['client_name']} "
+            f"({format_brl(order['total_cents'])})?\n\n"
+            "A OS sai do kanban como entregue e a cobrança é gerada "
+            "no Financeiro (contas a receber).",
+            parent=self.root)
+        if not confirmed:
+            return
+
+        def finalize():
+            receivable_id = self.db.deliver_service_order(os_id)
+            self.refresh_all()
+            messagebox.showinfo(
+                "Finalizar e gerar cobrança",
+                f"OS #{os_id} finalizada. Cobrança #{receivable_id} "
+                f"de {format_brl(order['total_cents'])} gerada no Financeiro.",
+                parent=self.root)
+        self.guard(finalize)
 
     def _move_os(self, os_id, direction):
         def move():
@@ -2388,7 +2428,7 @@ class App:
             ("Nº", 60, "center"), ("Descrição", 320, "w", True),
             ("Valor", 134, "e"), ("Vencimento", 120, "center"),
             ("Status", 122, "center"), ("Pago em", 120, "center"),
-            ("Forma", 150, "w")], height=14)
+            ("Forma", 150, "w")], height=11)
         self.receivables_tree.bind("<Double-Button-1>",
                                    lambda _e: self.register_payment())
         actions = tk.Frame(frame, bg=CONTENT_BG)

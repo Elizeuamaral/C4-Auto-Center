@@ -93,6 +93,32 @@ class CoreFlowTest(unittest.TestCase):
         with self.assertRaises(ValidationError):
             self.db.advance_service_order(os_id)
 
+    def test_service_duration_fills_appointment_duration(self):
+        # A duração do novo agendamento vem do tempo estimado do serviço.
+        service_id = self.db.create_service("Alinhamento 3D", "Suspensão",
+                                            14900, 90)
+        self.assertEqual(self.db.service_duration(service_id), 90)
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        appt = self.db.create_appointment(
+            self.client, self.vehicle, service_id, tomorrow, "09:00",
+            self.db.service_duration(service_id), "Carlos")
+        saved = self.db.list_appointments(tomorrow, tomorrow)
+        self.assertEqual([a["duration_min"] for a in saved
+                          if a["id"] == appt], [90])
+        # O conflito usa a duração exibida: 10:00 ainda está dentro dos 90 min.
+        with self.assertRaises(ValidationError):
+            self.db.create_appointment(
+                self.client, self.vehicle, service_id, tomorrow, "10:00",
+                60, "Carlos")
+        # Sem serviço / serviço inexistente / tempo inválido: padrão sensato.
+        self.assertEqual(self.db.service_duration(None), 60)
+        self.assertEqual(self.db.service_duration(999999), 60)
+        zero_id = self.db.create_service("Serviço sem tempo", "Geral", 1000, 0)
+        self.assertEqual(self.db.service_duration(zero_id), 60)
+        # Catálogo padrão: todo serviço tem tempo estimado positivo.
+        for service in self.db.list_services():
+            self.assertGreater(self.db.service_duration(service["id"]), 0)
+
     def test_quote_approval_generates_os_with_items_and_discount(self):
         service = self.db.list_services()[0]
         quote = self.db.create_quote(self.client, self.vehicle, discount_cents=1000)
@@ -119,6 +145,9 @@ class CoreFlowTest(unittest.TestCase):
         receivables = self.db.list_receivables("aberto")
         self.assertEqual(len(receivables), 1)
         self.assertEqual(receivables[0]["amount_cents"], service["price_cents"])
+        # Finalizar de novo não duplica a cobrança (idempotente).
+        self.assertEqual(self.db.deliver_service_order(os_id), receivable_id)
+        self.assertEqual(len(self.db.list_receivables()), 1)
         self.db.register_payment(receivable_id, "Pix")
         summary = self.db.financial_summary()
         self.assertEqual(summary["received_cents"], service["price_cents"])

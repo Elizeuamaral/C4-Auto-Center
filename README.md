@@ -6,7 +6,7 @@ uso apenas em computador. Funciona 100% offline, sem mensalidade de servidor.
 - **Linguagem:** Python 3 (somente biblioteca padrão — sem `pip install`)
 - **Interface:** Tkinter
 - **Banco de dados:** SQLite local, criado automaticamente na primeira execução
-- **Versão:** 0.2.1 (layout comercial + correção de abertura no Windows)
+- **Versão:** 0.2.2 (ajustes de kanban, agenda e duração do agendamento)
 
 ## Como rodar
 
@@ -16,7 +16,7 @@ Pré-requisito: Python 3.10 ou superior instalado
 
 ### Windows
 
-1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.2.1-Windows.zip`
+1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.2.2-Windows.zip`
    (ou clone este repositório). Não abra os arquivos de dentro do zip,
    sem extrair.
 2. Dê duplo clique em **"2 - ABRIR C4 Auto Center.bat"** para o uso normal,
@@ -82,20 +82,25 @@ Para usar outro caminho: `python main.py --db caminho\do\banco.db`.
 fora do computador (pendrive ou nuvem). "Restaurar backup..." substitui os
 dados atuais pelos do arquivo escolhido.
 
-## Funcionalidades (v0.2.1)
+## Funcionalidades (v0.2.2)
 
 1. **Painel do dia** — agendamentos de hoje, veículos na oficina (OS abertas),
    orçamentos aguardando aprovação, faturamento recebido no mês e alerta de
    estoque baixo.
 2. **Agenda** — painel em formato de calendário com visualização por
-   **semana ou mês**, navegação entre períodos, botão Hoje e horários do dia
-   selecionado. Novo agendamento com cliente, veículo, serviço, data, hora,
-   duração e responsável, com **bloqueio de conflito** de horário do mesmo
+   **semana ou mês**, navegação entre períodos e botão Hoje. Nas células
+   dos dias aparece **somente a quantidade de clientes agendados**; os
+   dados dos clientes ficam na tabela de horários do dia selecionado,
+   abaixo do calendário. No novo agendamento, ao selecionar o serviço, a
+   **duração é preenchida com o tempo estimado do serviço** (editável
+   manualmente), com **bloqueio de conflito** de horário do mesmo
    responsável/veículo. **Check-in gera a ordem de serviço.**
 3. **Ordens de serviço** — **kanban** com as colunas Aguardando → Em execução
    → Aguardando peças → Pronto p/ retirada; arraste o cartão ou use os botões
-   Avançar/Voltar. Detalhe da OS com itens de serviços e peças, desconto e
-   total. Entregar gera a conta a receber no Financeiro.
+   Avançar/Voltar. Na coluna **Pronto p/ retirada**, o botão vira
+   **"Finalizar e gerar cobrança"**: confirma, entrega a OS (o cartão sai do
+   kanban) e gera a conta a receber no Financeiro, sem duplicar. Detalhe da
+   OS com itens de serviços e peças, desconto e total.
 4. **Orçamentos** — itens do catálogo, validade, status
    (rascunho/enviado/aprovado/recusado/vencido), desconto e total;
    **aprovar converte em OS** automaticamente.
@@ -167,16 +172,31 @@ Protótipo navegável aprovado por Elizeu em 2026-12-12, incluindo os ajustes:
 histórico de clientes/veículos e serviços/preços em tabela (sem tags), OS em
 kanban e agenda em calendário semana/mês.
 
-### Etapa 2 — Desenvolvimento ✅ v0.2.1
+### Etapa 2 — Desenvolvimento ✅ v0.2.2
 
 Sistema em Python + SQLite, apenas para computador, publicado no repositório
 `C4-Auto-Center` do GitHub. A v0.1.0 foi validada funcional no Windows;
 a v0.2.0 reformulou o layout para apresentação comercial (menu lateral,
 cartões de indicadores, tabelas e kanban estilizados), sem alterar o banco
 de dados nem as funcionalidades. A v0.2.1 corrigiu a abertura em
-computadores com o gerenciador `py` mas sem Python instalado.
+computadores com o gerenciador `py` mas sem Python instalado. A v0.2.2
+aplicou três ajustes pedidos no teste: botão "Finalizar e gerar cobrança"
+na última coluna do kanban, células da agenda só com a quantidade de
+agendados e duração do novo agendamento vinda do serviço selecionado.
 
 ## Changelog
+
+### v0.2.2 — Ajustes de kanban, agenda e agendamento
+- Kanban: em **Pronto p/ retirada**, "Avançar" vira
+  **"Finalizar e gerar cobrança"** (largura total do cartão), com
+  confirmação mostrando OS/cliente/total; finaliza, sai do kanban e gera
+  a conta a receber no Financeiro uma única vez
+- Agenda: células dos dias (semana e mês) mostram **somente a quantidade
+  de clientes agendados** ("3 agendados"); nomes e horários ficam na
+  tabela do dia selecionado abaixo do calendário
+- Novo agendamento: selecionar/trocar o serviço preenche a **duração com
+  o tempo estimado do catálogo**, continua editável manualmente e o
+  conflito de horário usa a duração exibida
 
 ### v0.2.1 — Correção de abertura no Windows
 - Atalhos `.bat` versionados no repositório, com quebras de linha CRLF
@@ -209,5 +229,6 @@ computadores com o gerenciador `py` mas sem Python instalado.
 - [x] Etapa 2 — v0.1.0 funcional, validada no Windows
 - [x] Layout comercial — v0.2.0
 - [x] Correção de abertura no Windows — v0.2.1
+- [x] Ajustes de kanban/agenda/agendamento — v0.2.2
 - [ ] Validação do novo layout no computador do Elizeu (Windows)
 - [ ] Empacotamento .exe para venda
