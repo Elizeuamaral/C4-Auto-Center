@@ -1,0 +1,37 @@
+C4 AUTO CENTER v0.2.1 - TESTE RAPIDO NO WINDOWS
+================================================
+
+1. Descompacte o zip (botao direito no arquivo > Extrair tudo).
+   Nao abra os arquivos de dentro do zip, sem extrair.
+2. Clique duas vezes em "1 - TESTAR com dados de exemplo.bat".
+   O sistema abre com clientes, agenda, OS e orcamentos ficticios.
+3. Para usar de verdade (sem dados ficticios), feche e clique em
+   "2 - ABRIR C4 Auto Center.bat".
+   Seus dados da versao anterior sao mantidos: o banco nao muda.
+
+SE O WINDOWS BLOQUEAR O ARQUIVO (.bat):
+O Controle de Aplicativo Inteligente bloqueia arquivos desse tipo
+vindos da internet. Para liberar SO este arquivo, sem desativar
+a protecao:
+  - Clique com o botao direito no arquivo .bat
+  - Propriedades > aba Geral
+  - Marque "Desbloquear" > Aplicar > OK
+  - Clique no arquivo de novo
+Nao desative o Controle de Aplicativo Inteligente.
+Faca isso nos dois arquivos .bat, se precisar.
+
+SE APARECER "Falta instalar o Python neste computador":
+Esse computador ainda nao tem o Python instalado (ou tem so o
+gerenciador "py", sem nenhum Python dentro dele - e o erro
+"NoInstallsError: No runtimes are installed").
+  - Se a janela perguntar "Quer instalar o Python agora?",
+    aperte S e aguarde a instalacao terminar. O sistema abre
+    sozinho em seguida. Precisa de internet.
+  - Se preferir instalar depois: abra o Prompt de Comando e
+    rode:  py install default
+    Ou baixe em https://www.python.org/downloads/ marcando a
+    opcao "Add python.exe to PATH" na instalacao.
+  - Depois de instalar, clique no arquivo .bat de novo.
+
+Se aparecer qualquer outra mensagem de erro, tire um print da
+janela e envie para o C4.

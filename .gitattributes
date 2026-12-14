@@ -1,0 +1,2 @@
+# Atalhos do Windows precisam de quebras de linha CRLF
+*.bat text eol=crlf

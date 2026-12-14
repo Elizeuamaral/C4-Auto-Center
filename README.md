@@ -6,7 +6,7 @@ uso apenas em computador. Funciona 100% offline, sem mensalidade de servidor.
 - **Linguagem:** Python 3 (somente biblioteca padrão — sem `pip install`)
 - **Interface:** Tkinter
 - **Banco de dados:** SQLite local, criado automaticamente na primeira execução
-- **Versão:** 0.2.0 (layout comercial)
+- **Versão:** 0.2.1 (layout comercial + correção de abertura no Windows)
 
 ## Como rodar
 
@@ -16,15 +16,32 @@ Pré-requisito: Python 3.10 ou superior instalado
 
 ### Windows
 
-1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.2.0-Windows.zip`
-   (ou clone este repositório).
+1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.2.1-Windows.zip`
+   (ou clone este repositório). Não abra os arquivos de dentro do zip,
+   sem extrair.
 2. Dê duplo clique em **"2 - ABRIR C4 Auto Center.bat"** para o uso normal,
    ou em **"1 - TESTAR com dados de exemplo.bat"** para conhecer o sistema.
-3. Se o Windows mostrar que o **Controle de Aplicativo Inteligente bloqueou**
-   o arquivo `.bat` (ele bloqueia arquivos desse tipo vindos da internet),
-   clique com o botão direito no `.bat` → **Propriedades** → aba **Geral** →
-   marque **Desbloquear** → **Aplicar** → **OK**, e clique no arquivo de
-   novo. Não desative o Controle de Aplicativo Inteligente para isso.
+   Os atalhos testam se existe um Python 3.10+ funcionando antes de abrir;
+   se o computador tiver só o gerenciador `py` sem nenhum Python instalado,
+   eles explicam e oferecem instalar na hora (veja "Problemas ao abrir").
+
+### Problemas ao abrir (Windows)
+
+- **Controle de Aplicativo Inteligente bloqueou o arquivo `.bat`** — ele
+  bloqueia arquivos desse tipo vindos da internet. Clique com o botão
+  direito no `.bat` → **Propriedades** → aba **Geral** → marque
+  **Desbloquear** → **Aplicar** → **OK**, e clique no arquivo de novo.
+  Faça isso nos dois atalhos, se precisar. Não desative o Controle de
+  Aplicativo Inteligente para isso.
+- **"Falta instalar o Python neste computador"** — o computador ainda não
+  tem o Python instalado, ou tem só o gerenciador `py` (pymanager) sem
+  nenhum runtime dentro dele; nas versões anteriores isso aparecia como o
+  erro `NoInstallsError: No runtimes are installed`. Se a janela perguntar
+  "Quer instalar o Python agora?", aperte **S** e aguarde (precisa de
+  internet); o sistema abre sozinho em seguida. Para instalar manualmente:
+  abra o Prompt de Comando e rode `py install default`, ou baixe em
+  https://www.python.org/downloads/ marcando "Add python.exe to PATH".
+  Depois de instalar, clique no atalho de novo.
 
 Também é possível abrir pela linha de comando: na pasta do projeto, clique na
 barra de endereço do Explorer, digite `cmd`, pressione Enter e rode:
@@ -65,7 +82,7 @@ Para usar outro caminho: `python main.py --db caminho\do\banco.db`.
 fora do computador (pendrive ou nuvem). "Restaurar backup..." substitui os
 dados atuais pelos do arquivo escolhido.
 
-## Funcionalidades (v0.2.0)
+## Funcionalidades (v0.2.1)
 
 1. **Painel do dia** — agendamentos de hoje, veículos na oficina (OS abertas),
    orçamentos aguardando aprovação, faturamento recebido no mês e alerta de
@@ -104,6 +121,9 @@ Valores em reais (R$) e datas no padrão brasileiro em toda a interface.
 
 ```
 main.py                     # ponto de entrada (--demo, --db)
+1 - TESTAR com dados de exemplo.bat   # atalho Windows (dados fictícios)
+2 - ABRIR C4 Auto Center.bat         # atalho Windows (uso normal)
+LEIA-ME-TESTE.txt           # passo a passo de abertura no Windows
 c4_auto_center/
     database.py             # camada de dados e regras de negócio (SQLite)
     app.py                  # interface Tkinter
@@ -147,15 +167,28 @@ Protótipo navegável aprovado por Elizeu em 2026-12-12, incluindo os ajustes:
 histórico de clientes/veículos e serviços/preços em tabela (sem tags), OS em
 kanban e agenda em calendário semana/mês.
 
-### Etapa 2 — Desenvolvimento ✅ v0.2.0
+### Etapa 2 — Desenvolvimento ✅ v0.2.1
 
 Sistema em Python + SQLite, apenas para computador, publicado no repositório
 `C4-Auto-Center` do GitHub. A v0.1.0 foi validada funcional no Windows;
 a v0.2.0 reformulou o layout para apresentação comercial (menu lateral,
 cartões de indicadores, tabelas e kanban estilizados), sem alterar o banco
-de dados nem as funcionalidades.
+de dados nem as funcionalidades. A v0.2.1 corrigiu a abertura em
+computadores com o gerenciador `py` mas sem Python instalado.
 
 ## Changelog
+
+### v0.2.1 — Correção de abertura no Windows
+- Atalhos `.bat` versionados no repositório, com quebras de linha CRLF
+- Os atalhos testam de verdade o interpretador (`py -3 --version`, depois
+  `python --version`, ignorando o atalho da Microsoft Store) e a versão
+  mínima 3.10 antes de abrir o sistema
+- Computador com o gerenciador `py` mas sem Python instalado (erro
+  `NoInstallsError`) agora recebe explicação em português e a oferta de
+  instalar na hora com `py install default`, com confirmação; sem `py`,
+  orienta a instalação manual pelo python.org
+- README e LEIA-ME com a seção "Problemas ao abrir" (bloqueio do Controle
+  de Aplicativo Inteligente e falta do Python)
 
 ### v0.2.0 — Layout comercial
 - Menu lateral escuro com identidade C4 Auto Center e navegação vertical
@@ -175,5 +208,6 @@ de dados nem as funcionalidades.
 - [x] Repositório `C4-Auto-Center` criado no GitHub
 - [x] Etapa 2 — v0.1.0 funcional, validada no Windows
 - [x] Layout comercial — v0.2.0
+- [x] Correção de abertura no Windows — v0.2.1
 - [ ] Validação do novo layout no computador do Elizeu (Windows)
 - [ ] Empacotamento .exe para venda
