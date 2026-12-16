@@ -14,14 +14,14 @@
 ;
 ; Compilar com installer/build_installer.py (baixa NSIS e o runtime
 ; oficiais, monta a pasta de staging e chama o makensis com:
-;   -DVERSION=0.5.0 -DSTAGING=<pasta> -DOUTFILE=<arquivo.exe>)
+;   -DVERSION=0.5.1 -DSTAGING=<pasta> -DOUTFILE=<arquivo.exe>)
 
 Unicode True
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "0.5.0"
+  !define VERSION "0.5.1"
 !endif
 !ifndef STAGING
   !define STAGING "staging"

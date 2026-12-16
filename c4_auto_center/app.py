@@ -1,9 +1,7 @@
 """Interface desktop (Tkinter) do C4 Auto Center — somente biblioteca padrão.
 
-v0.5.0: erro de campo não fecha o formulário nem perde o que foi
-digitado, novo agendamento abre vazio, Começar do zero pode excluir
-também serviços e preços, e atualização por pacote assinado nas
-Configurações (sem desinstalar, preservando dados e ativação).
+v0.5.1: no detalhe da ordem de serviço e do orçamento, o documento
+gerado é somente PDF (botão "Gerar PDF"), sem exportação em HTML.
 """
 from __future__ import annotations
 
@@ -19,10 +17,10 @@ from tkinter import filedialog, messagebox, ttk
 from . import __version__
 from .database import OS_COLUMNS, OS_STATUS_LABELS, QUOTE_STATUS_LABELS
 from .exporter import (
-    export_quote_html,
     export_quote_pdf,
-    export_service_order_html,
+    export_service_order_pdf,
     suggested_quote_pdf_filename,
+    suggested_service_order_pdf_filename,
 )
 from .reports import REPORT_TYPES, build_report, generate_report, suggested_filename
 from .updater import apply_update, inspect_package
@@ -2184,26 +2182,6 @@ class App:
                    style="SmallSecondary.TButton",
                    command=add_service).pack(side="right", padx=(0, 8))
 
-        def export():
-            path = filedialog.asksaveasfilename(
-                parent=dialog, defaultextension=".html",
-                initialfile=f"os-{os_id}.html", filetypes=[("HTML", "*.html")])
-            if path:
-                try:
-                    save_fields()
-                except ValidationError as exc:
-                    messagebox.showwarning(
-                        "Verifique os dados",
-                        f"{exc}\n\nCorrija o campo e tente de novo. "
-                        "Nada do que você digitou foi perdido.",
-                        parent=dialog)
-                    widget = field_widgets.get(exc.field)
-                    if widget is not None:
-                        widget.focus_set()
-                    return
-                export_service_order_html(self.db, os_id, path)
-                messagebox.showinfo("Exportar", f"Arquivo gerado:\n{path}\n"
-                                    "Abra no navegador para imprimir.", parent=dialog)
 
         def deliver():
             def do_deliver():
@@ -2216,8 +2194,11 @@ class App:
                 self.refresh_all()
             self.guard(do_deliver, parent=dialog, widgets=field_widgets)
 
-        ttk.Button(buttons, text="Exportar/imprimir (HTML)",
-                   style="Secondary.TButton", command=export).pack(side="left")
+        ttk.Button(buttons, text="Gerar PDF",
+                   style="Primary.TButton",
+                   command=lambda: self.generate_service_order_pdf(
+                       os_id, parent=dialog, before=save_fields,
+                       widgets=field_widgets)).pack(side="left")
         ttk.Button(buttons, text="Entregar e gerar cobrança",
                    style="Primary.TButton", command=deliver).pack(side="right")
         ttk.Button(buttons, text="Salvar dados", style="Secondary.TButton",
@@ -2454,31 +2435,10 @@ class App:
             self.guard(do_approve, parent=dialog,
                        widgets={"discount": discount_widget})
 
-        def export():
-            path = filedialog.asksaveasfilename(
-                parent=dialog, defaultextension=".html",
-                initialfile=f"orcamento-{quote_id}.html", filetypes=[("HTML", "*.html")])
-            if path:
-                try:
-                    save_quote()
-                except ValidationError as exc:
-                    messagebox.showwarning(
-                        "Verifique os dados",
-                        f"{exc}\n\nCorrija o campo e tente de novo. "
-                        "Nada do que você digitou foi perdido.",
-                        parent=dialog)
-                    discount_widget.focus_set()
-                    return
-                export_quote_html(self.db, quote_id, path)
-                self.open_generated_file(path, parent=dialog)
-
         ttk.Button(buttons, text="Gerar PDF", style="Primary.TButton",
                    command=lambda: self.generate_quote_pdf(
                        quote_id, parent=dialog, before=save_quote)).pack(
                            side="left")
-        ttk.Button(buttons, text="Exportar/imprimir (HTML)",
-                   style="Secondary.TButton", command=export).pack(
-                       side="left", padx=(8, 0))
         ttk.Button(buttons, text="Aprovar (gera OS)", style="Primary.TButton",
                    command=approve).pack(side="right")
         ttk.Button(buttons, text="Salvar", style="Secondary.TButton",
@@ -2489,6 +2449,51 @@ class App:
                    command=dialog.destroy).pack(side="right", padx=(0, 8))
         center_window(dialog, self.root)
         return dialog
+
+    def generate_service_order_pdf(self, os_id, parent=None, before=None,
+                                   widgets=None):
+        """Gera o PDF da OS, salvando antes as edições pendentes do detalhe.
+
+        Erro de validação ou de gravação não fecha o detalhe nem descarta
+        o que foi digitado: o aviso aparece e o usuário corrige na tela.
+        """
+        parent = parent or self.root
+        order = self.db.get_service_order(os_id)
+        if not order:
+            messagebox.showwarning("Ordem de serviço",
+                                   "Ordem de serviço não encontrada.",
+                                   parent=parent)
+            return None
+        try:
+            if before is not None:
+                before()
+        except ValidationError as exc:
+            messagebox.showwarning(
+                "Verifique os dados",
+                f"{exc}\n\nCorrija o campo e tente gerar o PDF de novo. "
+                "Nada do que você digitou foi perdido.", parent=parent)
+            widget = (widgets or {}).get(exc.field) if exc.field else None
+            if widget is not None:
+                widget.focus_set()
+            return None
+        path = filedialog.asksaveasfilename(
+            parent=parent, title="Salvar ordem de serviço em PDF",
+            defaultextension=".pdf",
+            initialfile=suggested_service_order_pdf_filename(self.db, os_id),
+            filetypes=[("PDF", "*.pdf")])
+        if not path:
+            return None
+        try:
+            export_service_order_pdf(self.db, os_id, path)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(
+                "Gerar PDF",
+                f"Não consegui gerar o PDF da ordem de serviço:\n{exc}",
+                parent=parent)
+            return None
+        self.refresh_all()
+        self.open_generated_file(path, parent=parent)
+        return path
 
     def generate_quote_pdf(self, quote_id=None, parent=None, before=None):
         """Gera o PDF do orçamento selecionado para entregar ao cliente."""

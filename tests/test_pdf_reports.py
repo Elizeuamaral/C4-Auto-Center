@@ -1,4 +1,4 @@
-"""Testes do PDF do orçamento e dos relatórios geráveis (v0.3.0)."""
+"""Testes dos PDFs de orçamento/OS e dos relatórios geráveis."""
 import csv
 import os
 import sys
@@ -11,7 +11,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from c4_auto_center.database import Database  # noqa: E402
 from c4_auto_center.exporter import (  # noqa: E402
     export_quote_pdf,
+    export_service_order_pdf,
     suggested_quote_pdf_filename,
+    suggested_service_order_pdf_filename,
 )
 from c4_auto_center.reports import (  # noqa: E402
     REPORT_TYPES,
@@ -84,6 +86,57 @@ class PdfReportsTest(unittest.TestCase):
         self.assertGreaterEqual(text.count("/Type /Page"), 2)
         self.assertIn("continuação", text)
         self.assertIn(format_brl(self.db.quote_total(quote)), text)
+
+    def make_service_order(self, items=2, discount=500):
+        os_id = self.db.create_service_order(
+            self.client, self.vehicle, mechanic="Carlos",
+            problem="Ruído ao frear e pedal baixo", km=35600)
+        part = self.db.create_part(
+            "Pastilha de freio dianteira", "PF-101", 8990, 14990, 100, 2)
+        for index in range(items):
+            if index % 2:
+                self.db.add_os_item(
+                    os_id, "peca", part, "Pastilha de freio dianteira", 1,
+                    14990)
+            else:
+                self.db.add_os_item(
+                    os_id, "servico", self.service["id"],
+                    self.service["name"], 1, self.service["price_cents"])
+        self.db.update_service_order(
+            os_id, diagnosis="Pastilhas gastas; substituir e testar o freio.",
+            discount_cents=discount)
+        return os_id
+
+    def test_service_order_pdf_is_real_pdf_with_all_details(self):
+        os_id = self.make_service_order()
+        path = os.path.join(
+            self.tmp.name,
+            suggested_service_order_pdf_filename(self.db, os_id))
+        self.assertEqual(os.path.basename(path),
+                         f"OS-{os_id:04d}-Juliana-Costa.pdf")
+        export_service_order_pdf(self.db, os_id, path)
+        raw, text = pdf_text(path)
+        self.assertTrue(raw.startswith(b"%PDF"))
+        for expected in (
+                "ORDEM DE SERVIÇO", "Oficina do Elizeu", "Juliana Costa",
+                "XYZ9K87", "Ruído ao frear e pedal baixo",
+                "Pastilhas gastas", "Carlos", "Serviço", "Peça",
+                self.service["name"], "Pastilha de freio dianteira",
+                "Observações", "Assinatura do cliente",
+                format_brl(self.db.os_total(os_id))):
+            self.assertIn(expected, text)
+        with self.assertRaises(ValueError):
+            export_service_order_pdf(
+                self.db, 999999, os.path.join(self.tmp.name, "x.pdf"))
+
+    def test_service_order_pdf_paginates_many_items(self):
+        os_id = self.make_service_order(items=45, discount=0)
+        path = os.path.join(self.tmp.name, "os-grande.pdf")
+        export_service_order_pdf(self.db, os_id, path)
+        _raw, text = pdf_text(path)
+        self.assertGreaterEqual(text.count("/Type /Page"), 2)
+        self.assertIn("continuação", text)
+        self.assertIn(format_brl(self.db.os_total(os_id)), text)
 
     def seed_operations(self):
         """OS entregue/paga, agendamento e peça em estoque baixo."""

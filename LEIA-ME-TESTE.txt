@@ -1,8 +1,8 @@
-C4 AUTO CENTER v0.5.0 - INSTALAR, ABRIR, TESTAR E ATIVAR NO WINDOWS
+C4 AUTO CENTER v0.5.1 - INSTALAR, ABRIR, TESTAR E ATIVAR NO WINDOWS
 ================================================================
 
 INSTALACAO (recomendado): de duplo clique em
-"C4-Auto-Center-Instalador-v0.5.0.exe". Ele instala o sistema, cria o
+"C4-Auto-Center-Instalador-v0.5.1.exe". Ele instala o sistema, cria o
 icone "C4 Auto Center" na AREA DE TRABALHO e no menu Iniciar e ja traz
 tudo que o sistema precisa - voce nao precisa instalar mais nada.
 Nao pede senha de administrador.
@@ -81,6 +81,18 @@ gerenciador "py", sem nenhum Python dentro dele - e o erro
 
 Se aparecer qualquer outra mensagem de erro, tire um print da
 janela e envie para o vendedor.
+
+NOVIDADES DA v0.5.1:
+- No detalhe da ordem de servico, o botao inferior agora e apenas
+  "Gerar PDF": ele salva as edicoes pendentes e gera o PDF da OS
+  (cliente/veiculo, problema relatado, itens, total e assinaturas)
+  para entregar ou imprimir. A opcao antiga de exportar/imprimir
+  em HTML foi removida da OS e tambem do orcamento.
+- Esta versao pode ser aplicada como atualizacao sobre a v0.5.0 ja
+  instalada, sem desinstalar: Configuracoes > "Atualizacao do
+  sistema" > "Aplicar atualizacao..." e selecione o arquivo
+  .c4update recebido. Dados e ativacao sao preservados; no fim,
+  feche e abra de novo pelo icone.
 
 NOVIDADES DA v0.5.0:
 - Instalador de verdade, com icone na area de trabalho e no menu

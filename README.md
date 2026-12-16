@@ -6,7 +6,7 @@ uso apenas em computador. Funciona 100% offline, sem mensalidade de servidor.
 - **Linguagem:** Python 3 (somente biblioteca padrão — sem `pip install`)
 - **Interface:** Tkinter
 - **Banco de dados:** SQLite local, criado automaticamente na primeira execução
-- **Versão:** 0.5.0 (instalador Windows com ícone, atualização assinada sem desinstalar e formulários que não perdem dados em erro)
+- **Versão:** 0.5.1 (ordem de serviço e orçamento somente em PDF, instalador Windows com ícone e atualização assinada sem desinstalar)
 
 ## Como rodar
 
@@ -16,7 +16,7 @@ Pré-requisito: Python 3.10 ou superior instalado
 
 ### Windows (instalador — recomendado)
 
-1. Baixe `C4-Auto-Center-Instalador-v0.5.0.exe` e dê duplo clique.
+1. Baixe `C4-Auto-Center-Instalador-v0.5.1.exe` e dê duplo clique.
 2. O instalador **não pede senha de administrador**: instala em
    `%LOCALAPPDATA%\Programs\C4AutoCenter`, cria o ícone **"C4 Auto
    Center" na área de trabalho** e no menu Iniciar (com o ícone da marca),
@@ -35,7 +35,7 @@ Pré-requisito: Python 3.10 ou superior instalado
 
 ### Windows (zip — alternativa)
 
-1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.5.0-Windows.zip`
+1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.5.1-Windows.zip`
    (ou clone este repositório). Não abra os arquivos de dentro do zip,
    sem extrair.
 2. Dê duplo clique em **"2 - ABRIR C4 Auto Center.bat"** para o uso normal,
@@ -138,7 +138,7 @@ ou ativar. Como todo sistema offline, a trava detém o uso casual; ela não
 fora do computador (pendrive ou nuvem). "Restaurar backup..." substitui os
 dados atuais pelos do arquivo escolhido.
 
-## Funcionalidades (v0.5.0)
+## Funcionalidades (v0.5.1)
 
 1. **Painel do dia** — agendamentos de hoje, veículos na oficina (OS abertas),
    orçamentos aguardando aprovação, faturamento recebido no mês e alerta de
@@ -161,7 +161,11 @@ dados atuais pelos do arquivo escolhido.
    Avançar/Voltar. Na coluna **Pronto p/ retirada**, o botão vira
    **"Finalizar e gerar cobrança"**: confirma, entrega a OS (o cartão sai do
    kanban) e gera a conta a receber no Financeiro, sem duplicar. Detalhe da
-   OS com itens de serviços e peças, desconto e total.
+   OS com itens de serviços e peças, desconto e total; o botão inferior
+   **"Gerar PDF"** salva as edições pendentes e gera um PDF A4 da OS
+   (cliente/veículo, problema relatado, diagnóstico, itens de serviços e
+   peças, desconto, total, observações e assinaturas), com nome sugerido
+   `OS-0001-NomeCliente.pdf`. Não há mais exportação em HTML.
 4. **Orçamentos** — itens do catálogo, validade, status
    (rascunho/enviado/aprovado/recusado/vencido), desconto e total;
    **aprovar converte em OS** automaticamente. O botão **"Gerar PDF"**
@@ -205,8 +209,10 @@ dados atuais pelos do arquivo escolhido.
     abre sem nada preenchido** (a duração preenche ao selecionar o
     serviço).
 12. **Busca global** por cliente, placa ou número da OS.
-13. **Exportar/imprimir** OS e orçamento como arquivo HTML local (abre no
-    navegador e imprime com Ctrl+P).
+13. **Documentos em PDF** — ordem de serviço e orçamento são gerados
+    somente em PDF A4 apresentável, para entregar ao cliente ou imprimir;
+    a opção antiga de exportar/imprimir em HTML foi removida dos detalhes
+    da OS e do orçamento.
 
 Valores em reais (R$) e datas no padrão brasileiro em toda a interface.
 
@@ -220,7 +226,7 @@ LEIA-ME-TESTE.txt           # passo a passo de abertura no Windows
 c4_auto_center/
     database.py             # camada de dados e regras de negócio (SQLite)
     app.py                  # interface Tkinter
-    exporter.py             # exportação de OS/orçamento em HTML e PDF
+    exporter.py             # documentos de OS/orçamento somente em PDF
     pdf.py                  # escritor de PDF A4 (só biblioteca padrão)
     reports.py              # relatórios geráveis (PDF/CSV)
     license.py              # teste de 7 dias e ativação (só chave pública)
@@ -235,7 +241,7 @@ installer/
     make_icon.py            # gera o ícone da marca
 tests/
     test_core.py            # testes automatizados (unittest)
-    test_pdf_reports.py     # testes do PDF do orçamento e dos relatórios
+    test_pdf_reports.py     # testes dos PDFs de OS/orçamento e relatórios
     test_license.py         # testes da trava de venda e da ativação
     test_v050.py            # validação, zerar serviços e atualização
 ```
@@ -250,8 +256,8 @@ Os testes cobrem: cliente/veículo e histórico, catálogo de serviços,
 agendamento com conflito, check-in virando OS, avanço no kanban, orçamento
 aprovado virando OS, entrega gerando conta a receber e pagamento, baixa de
 estoque, painel/relatórios/busca, backup/restauração, dados de demonstração,
-exportação HTML, PDF do orçamento (arquivo %PDF, textos, total e quebra de
-página), os sete relatórios (totais, período vazio, PDF e CSV) e a trava
+PDF da ordem de serviço e do orçamento (arquivo %PDF, cliente/placa,
+problema relatado, itens, total e quebra de página), os sete relatórios (totais, período vazio, PDF e CSV) e a trava
 de venda (início/dias restantes/vencimento do teste, ativação válida e
 recusa de código de outra instalação ou adulterado, relógio voltado para
 trás, apagar o banco não reinicia o teste, começar do zero mantendo a
@@ -268,7 +274,7 @@ O instalador é gerado com NSIS a partir de `installer/C4AutoCenter.nsi`
 repositório). `installer/build_installer.py` baixa as ferramentas oficiais
 (NSIS e Python do python.org, com conferência de hash), monta a pasta do
 programa com o runtime e compila
-`C4-Auto-Center-Instalador-v0.5.0.exe`. O instalador ainda **não é
+`C4-Auto-Center-Instalador-v0.5.1.exe`. O instalador ainda **não é
 assinado** — o Windows pode avisar sobre editor desconhecido
 ("Mais informações" → "Executar assim mesmo") até o vendedor decidir o
 certificado (OV) ou a Microsoft Store.
@@ -312,9 +318,25 @@ para "Problema relatado". A v0.5.0 trouxe o instalador Windows com ícone
 na área de trabalho, a atualização por pacote assinado sem desinstalar,
 formulários que não fecham nem perdem dados em erro de campo, novo
 agendamento abrindo vazio e a opção de excluir também serviços e preços
-no Começar do zero.
+no Começar do zero. A v0.5.1 trocou o botão "Exportar/imprimir (HTML)" do
+detalhe da OS por **"Gerar PDF"** (e removeu o HTML também do detalhe do
+orçamento), como primeira atualização de teste sobre a v0.5.0 instalada.
 
 ## Changelog
+
+### v0.5.1 — Ordem de serviço em PDF (atualização de teste)
+- No detalhe da ordem de serviço, o botão inferior
+  **"Exportar/imprimir (HTML)"** foi substituído por **"Gerar PDF"**:
+  salva as edições pendentes (erro de campo não fecha o detalhe nem perde
+  o digitado) e gera PDF A4 com marca/dados da oficina, status e datas,
+  cliente/veículo, problema relatado, diagnóstico, itens de serviços e
+  peças, subtotal, desconto, total em destaque, observações e assinaturas,
+  com quebra de página e nome sugerido `OS-0001-NomeCliente.pdf`
+- O detalhe do orçamento também ficou **somente com "Gerar PDF"** — a
+  opção de exportar/imprimir em HTML foi removida dos dois detalhes
+- Versão preparada como pacote de atualização assinado `.c4update`
+  aplicável sobre a v0.5.0 instalada (Configurações → Atualização do
+  sistema), além de instalador e zip atualizados para instalações novas
 
 ### v0.5.0 — Instalador, atualização assinada e formulários sem perda
 - **Instalador Windows de verdade** (`C4-Auto-Center-Instalador-v0.5.0.exe`,
@@ -438,4 +460,5 @@ no Começar do zero.
 - [ ] Validação do novo layout no computador do Elizeu (Windows)
 - [x] Instalador Windows com ícone na área de trabalho — v0.5.0 (sem assinatura digital ainda)
 - [x] Atualização por pacote assinado sem desinstalar — v0.5.0
+- [x] OS e orçamento somente em PDF (sem HTML) — v0.5.1
 - [ ] Assinatura do instalador (certificado OV ou Microsoft Store)

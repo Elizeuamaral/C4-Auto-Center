@@ -8,7 +8,6 @@ from datetime import date, timedelta
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from c4_auto_center.database import Database  # noqa: E402
-from c4_auto_center.exporter import export_quote_html, export_service_order_html  # noqa: E402
 from c4_auto_center.utils import (  # noqa: E402
     ValidationError,
     format_brl,
@@ -203,21 +202,6 @@ class CoreFlowTest(unittest.TestCase):
             self.assertGreaterEqual(len(demo_db.list_service_orders()), 2)
         finally:
             demo_db.close()
-
-    def test_export_html(self):
-        service = self.db.list_services()[0]
-        quote = self.db.create_quote(self.client, self.vehicle)
-        self.db.add_quote_item(quote, service["name"], 1, service["price_cents"],
-                               service["id"])
-        os_id = self.db.approve_quote(quote)
-        quote_html = os.path.join(self.tmp.name, "orcamento.html")
-        os_html = os.path.join(self.tmp.name, "os.html")
-        export_quote_html(self.db, quote, quote_html)
-        export_service_order_html(self.db, os_id, os_html)
-        with open(os_html, encoding="utf-8") as fh:
-            content = fh.read()
-        self.assertIn("Marcos Silva", content)
-        self.assertIn("Ordem de Serviço", content)
 
 
 if __name__ == "__main__":
