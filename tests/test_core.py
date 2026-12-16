@@ -222,3 +222,45 @@ class CoreFlowTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VehicleBelongsToClientTest(unittest.TestCase):
+    """v0.4.1: veículo só pode ser do cliente selecionado."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(os.path.join(self.tmp.name, "teste.db"))
+        self.ana = self.db.create_client("Ana Souza")
+        self.ana_car = self.db.create_vehicle(self.ana, "AAA1A11", "Fiat", "Uno")
+        self.bruno = self.db.create_client("Bruno Lima")
+        self.bruno_car = self.db.create_vehicle(self.bruno, "BBB2B22", "Ford", "Ka")
+        self.sem_carro = self.db.create_client("Carla Sem Carro")
+        self.day = (date.today() + timedelta(days=2)).isoformat()
+
+    def tearDown(self):
+        self.db.close()
+        self.tmp.cleanup()
+
+    def test_appointment_rejects_other_client_vehicle(self):
+        with self.assertRaises(ValidationError):
+            self.db.create_appointment(self.ana, self.bruno_car, None,
+                                       self.day, "09:00", 60, "Carlos",
+                                       "barulho na suspensão")
+        # Veículo do próprio cliente e sem veículo (opcional) são aceitos.
+        appt = self.db.create_appointment(self.ana, self.ana_car, None,
+                                          self.day, "09:00", 60, "Carlos",
+                                          "barulho na suspensão")
+        rows = self.db.list_appointments(self.day, self.day)
+        self.assertEqual(rows[0]["id"], appt)
+        self.assertEqual(rows[0]["notes"], "barulho na suspensão")
+        self.db.create_appointment(self.sem_carro, None, None,
+                                   self.day, "11:00", 60, "Rafael")
+
+    def test_service_order_and_quote_reject_other_client_vehicle(self):
+        with self.assertRaises(ValidationError):
+            self.db.create_service_order(self.ana, self.bruno_car)
+        with self.assertRaises(ValidationError):
+            self.db.create_quote(self.bruno, self.ana_car)
+        self.assertTrue(self.db.create_service_order(self.ana, self.ana_car))
+        self.assertTrue(self.db.create_quote(self.bruno, self.bruno_car))
+        self.assertTrue(self.db.create_quote(self.sem_carro, None))

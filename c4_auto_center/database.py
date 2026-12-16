@@ -475,10 +475,23 @@ class Database:
                     f" ({who}) neste período. Escolha outro horário ou responsável."
                 )
 
+    def _validate_vehicle_belongs_to_client(self, client_id, vehicle_id):
+        """Veículo (quando informado) tem de ser do cliente selecionado."""
+        if vehicle_id is None:
+            return
+        vehicle = self._one("SELECT * FROM vehicles WHERE id=?", (vehicle_id,))
+        if not vehicle:
+            raise ValidationError("Selecione um veículo válido do cliente.")
+        if vehicle["client_id"] != client_id:
+            raise ValidationError(
+                "O veículo selecionado pertence a outro cliente. "
+                "Selecione um veículo cadastrado para o cliente escolhido.")
+
     def create_appointment(self, client_id, vehicle_id=None, service_id=None, date_text=None,
                            time_text=None, duration_min=60, responsible="", notes=""):
         if not self.get_client(client_id):
             raise ValidationError("Selecione um cliente válido.")
+        self._validate_vehicle_belongs_to_client(client_id, vehicle_id)
         date_iso = parse_date(date_text)
         time_hhmm = parse_time(time_text)
         duration_min = int(duration_min or 60)
@@ -530,6 +543,7 @@ class Database:
         os_id = self.create_service_order(
             appt["client_id"], appt["vehicle_id"], mechanic=appt["responsible"],
             problem=appt["notes"], appointment_id=appointment_id,
+            _validate_vehicle=False,  # registro antigo: não travar o check-in
         )
         if appt["service_id"]:
             service = self.get_service(appt["service_id"])
@@ -545,9 +559,12 @@ class Database:
 
     # ---------- ordens de serviço ----------
     def create_service_order(self, client_id, vehicle_id=None, mechanic="", problem="",
-                             km=0, appointment_id=None, quote_id=None):
+                             km=0, appointment_id=None, quote_id=None,
+                             _validate_vehicle=True):
         if not self.get_client(client_id):
             raise ValidationError("Selecione um cliente válido.")
+        if _validate_vehicle:
+            self._validate_vehicle_belongs_to_client(client_id, vehicle_id)
         cur = self.conn.execute(
             "INSERT INTO service_orders (client_id, vehicle_id, mechanic, problem, km,"
             " appointment_id, quote_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -729,6 +746,7 @@ class Database:
                      discount_cents=0, notes=""):
         if not self.get_client(client_id):
             raise ValidationError("Selecione um cliente válido.")
+        self._validate_vehicle_belongs_to_client(client_id, vehicle_id)
         valid_iso = parse_date(valid_until) if valid_until else \
             (date.today() + timedelta(days=15)).isoformat()
         cur = self.conn.execute(
@@ -837,7 +855,7 @@ class Database:
             raise ValidationError("Adicione ao menos um item antes de aprovar o orçamento.")
         os_id = self.create_service_order(
             quote["client_id"], quote["vehicle_id"], problem=quote["notes"],
-            quote_id=quote_id,
+            quote_id=quote_id, _validate_vehicle=False,
         )
         for item in items:
             self.conn.execute(

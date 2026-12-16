@@ -6,7 +6,7 @@ uso apenas em computador. Funciona 100% offline, sem mensalidade de servidor.
 - **Linguagem:** Python 3 (somente biblioteca padrão — sem `pip install`)
 - **Interface:** Tkinter
 - **Banco de dados:** SQLite local, criado automaticamente na primeira execução
-- **Versão:** 0.4.0 (teste de 7 dias com ativação por código, demonstração separada e começar do zero)
+- **Versão:** 0.4.1 (veículo filtrado pelo cliente na agenda/OS/orçamento e campo "Problema relatado")
 
 ## Como rodar
 
@@ -16,7 +16,7 @@ Pré-requisito: Python 3.10 ou superior instalado
 
 ### Windows
 
-1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.4.0-Windows.zip`
+1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.4.1-Windows.zip`
    (ou clone este repositório). Não abra os arquivos de dentro do zip,
    sem extrair.
 2. Dê duplo clique em **"2 - ABRIR C4 Auto Center.bat"** para o uso normal,
@@ -117,7 +117,7 @@ ou ativar. Como todo sistema offline, a trava detém o uso casual; ela não
 fora do computador (pendrive ou nuvem). "Restaurar backup..." substitui os
 dados atuais pelos do arquivo escolhido.
 
-## Funcionalidades (v0.4.0)
+## Funcionalidades (v0.4.1)
 
 1. **Painel do dia** — agendamentos de hoje, veículos na oficina (OS abertas),
    orçamentos aguardando aprovação, faturamento recebido no mês e alerta de
@@ -129,7 +129,12 @@ dados atuais pelos do arquivo escolhido.
    abaixo do calendário. No novo agendamento, ao selecionar o serviço, a
    **duração é preenchida com o tempo estimado do serviço** (editável
    manualmente), com **bloqueio de conflito** de horário do mesmo
-   responsável/veículo. **Check-in gera a ordem de serviço.**
+   responsável/veículo. O campo **Veículo só lista os carros do cliente
+   selecionado** (com um carro só, já vem selecionado; sem carro, aparece
+   "(nenhum veículo cadastrado para este cliente)" e o agendamento pode ser
+   salvo sem veículo) e o campo de observações se chama **Problema
+   relatado**, que vai para a OS no check-in. **Check-in gera a ordem de
+   serviço.**
 3. **Ordens de serviço** — **kanban** com as colunas Aguardando → Em execução
    → Aguardando peças → Pronto p/ retirada; arraste o cartão ou use os botões
    Avançar/Voltar. Na coluna **Pronto p/ retirada**, o botão vira
@@ -247,9 +252,24 @@ A v0.3.0 adicionou o orçamento em PDF para entregar ao cliente e o botão
 "Gerar relatório" com escolha do tipo de relatório em PDF ou CSV.
 A v0.4.0 adicionou a trava de venda (teste de 7 dias + código de ativação
 único por instalação), a demonstração em banco separado e o botão
-"Começar do zero".
+"Começar do zero". A v0.4.1 filtrou o veículo pelo cliente selecionado
+(agenda, OS e orçamento) e renomeou o campo de observações do agendamento
+para "Problema relatado".
 
 ## Changelog
+
+### v0.4.1 — Veículo do cliente selecionado e "Problema relatado"
+- Novo agendamento, nova ordem de serviço e novo orçamento: o campo
+  **Veículo só mostra os carros cadastrados para o cliente selecionado**;
+  trocar o cliente recarrega a lista e limpa seleção inválida, cliente com
+  um carro só já vem com ele selecionado e cliente sem carro mostra
+  "(nenhum veículo cadastrado para este cliente)" (veículo continua
+  opcional)
+- A camada de dados também recusa gravar veículo de outro cliente em
+  agendamento/OS/orçamento (registros antigos não são afetados)
+- Campo "Observações" do agendamento renomeado para **"Problema
+  relatado"**, sem mudar o dado salvo; no check-in ele já alimentava o
+  problema relatado da OS
 
 ### v0.4.0 — Trava de venda: teste de 7 dias e ativação
 - Sistema real com **teste gratuito de 7 dias** a partir da primeira
@@ -330,5 +350,6 @@ A v0.4.0 adicionou a trava de venda (teste de 7 dias + código de ativação
 - [x] Ajustes de kanban/agenda/agendamento — v0.2.2
 - [x] Orçamento em PDF e relatórios geráveis — v0.3.0
 - [x] Trava de venda (teste de 7 dias + ativação) — v0.4.0
+- [x] Veículo filtrado pelo cliente e "Problema relatado" — v0.4.1
 - [ ] Validação do novo layout no computador do Elizeu (Windows)
 - [ ] Empacotamento .exe para venda

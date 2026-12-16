@@ -1,7 +1,7 @@
 """Interface desktop (Tkinter) do C4 Auto Center — somente biblioteca padrão.
 
-v0.4.0: trava de venda (teste de 7 dias + código de ativação por
-instalação), demonstração em banco separado e "começar do zero".
+v0.4.1: veículo do agendamento/OS/orçamento filtrado pelo cliente
+selecionado e campo "Problema relatado" na agenda.
 """
 from __future__ import annotations
 
@@ -462,6 +462,7 @@ class FormDialog(tk.Toplevel):
         self.resizable(False, False)
         self.result = None
         self.vars = {}
+        self.widgets = {}
         initial = initial or {}
         body = tk.Frame(self, bg=CARD_BG)
         body.pack(fill="both", expand=True, padx=22, pady=18)
@@ -480,9 +481,10 @@ class FormDialog(tk.Toplevel):
             else:
                 widget = EntryField(body, textvariable=var, width=44)
             widget.grid(row=row, column=1, sticky="ew", pady=5)
+            self.widgets[key] = widget
             if on_change and key in on_change:
                 callback = on_change[key]
-                var.trace_add("write", lambda *_a, cb=callback: cb(self.vars))
+                var.trace_add("write", lambda *_a, cb=callback: cb(self.vars, self.widgets))
             if first_widget is None:
                 first_widget = widget
         buttons = tk.Frame(body, bg=CARD_BG)
@@ -1077,9 +1079,43 @@ class App:
         vehicles = self.db.list_vehicles(client_id)
         labels = {}
         for v in vehicles:
-            label_text = f"{v['plate']} — {v['brand']} {v['model']} ({v['client_name']})"
+            label_text = f"{v['plate']} — {v['brand']} {v['model']}"
             labels[label_text] = v["id"]
         return vehicles, labels
+
+    NO_VEHICLE_LABEL = "(nenhum veículo cadastrado para este cliente)"
+
+    def client_vehicle_picker(self, client_map):
+        """Cliente + veículo dependente: só carros do cliente selecionado.
+
+        Retorna (cliente_inicial, opções_iniciais, mapa_mutável,
+        veículo_inicial, callback_on_change_do_cliente). O mapa é atualizado
+        a cada troca de cliente, para o salvamento usar a lista vigente.
+        """
+        vehicle_map = {}
+
+        def options_for(client_label):
+            _vehicles, labels = self.vehicle_options(client_map.get(client_label))
+            vehicle_map.clear()
+            vehicle_map.update(labels)
+            if not labels:
+                return [self.NO_VEHICLE_LABEL], self.NO_VEHICLE_LABEL
+            options = ["(nenhum)"] + list(labels)
+            # Um único carro: já vem selecionado.
+            initial = next(iter(labels)) if len(labels) == 1 else "(nenhum)"
+            return options, initial
+
+        first_client = next(iter(client_map))
+        options, initial_vehicle = options_for(first_client)
+
+        def on_client_change(vars_, widgets):
+            new_options, suggested = options_for(vars_["client"].get())
+            widgets["vehicle"].configure(values=new_options)
+            # Limpa seleção de outro cliente; com um carro só, pré-seleciona.
+            if len(vehicle_map) == 1 or vars_["vehicle"].get() not in new_options:
+                vars_["vehicle"].set(suggested)
+
+        return first_client, options, vehicle_map, initial_vehicle, on_client_change
 
     def refresh_all(self):
         self.refresh_dashboard()
@@ -1525,14 +1561,15 @@ class App:
                                 parent=self.root)
             self.show_tab("clientes")
             return
-        _vehicles, vehicle_map = self.vehicle_options()
+        (first_client, vehicle_options, vehicle_map,
+         initial_vehicle, on_client_change) = self.client_vehicle_picker(client_map)
         services = self.db.list_services()
         service_map = {"(nenhum)": None}
         for service in services:
             service_map[f"{service['name']} — {format_brl(service['price_cents'])}"] = \
                 service["id"]
 
-        def fill_duration(vars_):
+        def fill_duration(vars_, _widgets=None):
             # Ao selecionar/trocar o serviço, a duração vem do tempo
             # estimado do catálogo; continua editável manualmente depois.
             service_id = service_map.get(vars_["service"].get())
@@ -1542,20 +1579,20 @@ class App:
                               if service_map[label] is not None), "(nenhum)")
         data = self.ask("Novo agendamento", [
             ("client", "Cliente", "combo", list(client_map)),
-            ("vehicle", "Veículo", "combo", ["(nenhum)"] + list(vehicle_map)),
+            ("vehicle", "Veículo", "combo", vehicle_options),
             ("service", "Serviço", "combo", list(service_map)),
             ("date", "Data (dd/mm/aaaa)", "text", None),
             ("time", "Hora (HH:MM)", "text", None),
             ("duration", "Duração (min)", "text", None),
             ("responsible", "Responsável", "text", None),
-            ("notes", "Observações", "text", None),
-        ], {"client": next(iter(client_map)), "vehicle": "(nenhum)",
+            ("notes", "Problema relatado", "text", None),
+        ], {"client": first_client, "vehicle": initial_vehicle,
             "service": first_service,
             "date": format_date_br(self.selected_day.isoformat()),
             "time": "09:00",
             "duration": str(self.db.service_duration(
                 service_map.get(first_service)))},
-            on_change={"service": fill_duration})
+            on_change={"service": fill_duration, "client": on_client_change})
         if not data:
             return
 
@@ -1846,14 +1883,16 @@ class App:
                                 parent=self.root)
             self.show_tab("clientes")
             return
-        _vehicles, vehicle_map = self.vehicle_options()
+        (first_client, vehicle_options, vehicle_map,
+         initial_vehicle, on_client_change) = self.client_vehicle_picker(client_map)
         data = self.ask("Nova ordem de serviço", [
             ("client", "Cliente", "combo", list(client_map)),
-            ("vehicle", "Veículo", "combo", ["(nenhum)"] + list(vehicle_map)),
+            ("vehicle", "Veículo", "combo", vehicle_options),
             ("mechanic", "Mecânico", "text", None),
             ("problem", "Problema relatado", "text", None),
             ("km", "KM atual", "text", None),
-        ], {"client": next(iter(client_map)), "vehicle": "(nenhum)"})
+        ], {"client": first_client, "vehicle": initial_vehicle},
+            on_change={"client": on_client_change})
         if not data:
             return
 
@@ -2111,16 +2150,17 @@ class App:
                                 parent=self.root)
             self.show_tab("clientes")
             return
-        _vehicles, vehicle_map = self.vehicle_options()
+        (first_client, vehicle_options, vehicle_map,
+         initial_vehicle, on_client_change) = self.client_vehicle_picker(client_map)
         data = self.ask("Novo orçamento", [
             ("client", "Cliente", "combo", list(client_map)),
-            ("vehicle", "Veículo", "combo", ["(nenhum)"] + list(vehicle_map)),
+            ("vehicle", "Veículo", "combo", vehicle_options),
             ("valid_until", "Validade (dd/mm/aaaa)", "text", None),
             ("discount", "Desconto (R$)", "text", None),
             ("notes", "Observações", "text", None),
-        ], {"client": next(iter(client_map)), "vehicle": "(nenhum)",
+        ], {"client": first_client, "vehicle": initial_vehicle,
             "valid_until": format_date_br((date.today() + timedelta(days=15)).isoformat()),
-            "discount": "0,00"})
+            "discount": "0,00"}, on_change={"client": on_client_change})
         if not data:
             return
 

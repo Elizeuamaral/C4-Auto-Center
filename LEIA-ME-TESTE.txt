@@ -1,4 +1,4 @@
-C4 AUTO CENTER v0.4.0 - COMO ABRIR, TESTAR E ATIVAR NO WINDOWS
+C4 AUTO CENTER v0.4.1 - COMO ABRIR, TESTAR E ATIVAR NO WINDOWS
 ================================================================
 
 1. Descompacte o zip (botao direito no arquivo > Extrair tudo).
@@ -53,6 +53,14 @@ gerenciador "py", sem nenhum Python dentro dele - e o erro
 
 Se aparecer qualquer outra mensagem de erro, tire um print da
 janela e envie para o vendedor.
+
+NOVIDADES DA v0.4.1:
+- No novo agendamento (e na nova OS e no novo orcamento), o campo
+  Veiculo so mostra os carros do cliente selecionado. Cliente com
+  um carro so ja vem com ele selecionado; sem carro cadastrado,
+  aparece o aviso e o agendamento pode ser salvo sem veiculo.
+- O campo "Observacoes" do agendamento agora se chama
+  "Problema relatado".
 
 NOVIDADES DA v0.4.0:
 - Teste gratuito de 7 dias no sistema real, com aviso de dias

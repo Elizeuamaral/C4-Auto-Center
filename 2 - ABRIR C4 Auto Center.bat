@@ -3,7 +3,7 @@ setlocal
 title C4 Auto Center
 cd /d "%~dp0"
 
-rem C4 Auto Center v0.4.0 - atalho de abertura para Windows.
+rem C4 Auto Center v0.4.1 - atalho de abertura para Windows.
 rem Testa de verdade se existe um Python 3.10+ funcionando antes de
 rem abrir o sistema. Se o computador tiver so o gerenciador "py"
 rem (pymanager) sem nenhum Python instalado, oferece instalar na
