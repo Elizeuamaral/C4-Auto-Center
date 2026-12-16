@@ -41,12 +41,13 @@ def _qty(value) -> str:
 
 
 def _validate_period(start_text, end_text):
-    start = parse_date(start_text)
-    end = parse_date(end_text)
+    start = parse_date(start_text, "Data inicial", field_key="start")
+    end = parse_date(end_text, "Data final", field_key="end")
     if start > end:
         raise ValidationError(
-            "Período inválido: a data inicial é maior que a data final. "
-            "Confira as datas e tente de novo.")
+            "Período: a data inicial é maior que a data final. Lance as "
+            "datas no formato dd/mm/aaaa, com a inicial antes da final, "
+            "ex.: 01/12/2026 até 31/12/2026.", field="start")
     return start, end
 
 
@@ -325,7 +326,10 @@ def build_report(db, key: str, start_text=None, end_text=None) -> dict:
     uses_period = REPORT_BY_KEY[key][3]
     if uses_period:
         if not start_text or not end_text:
-            raise ValidationError("Informe a data inicial e a data final do período.")
+            raise ValidationError(
+                "Período: informe a data inicial e a data final no "
+                "formato dd/mm/aaaa, ex.: 01/12/2026 até 31/12/2026.",
+                field="start")
         start, end = _validate_period(start_text, end_text)
     else:
         start = end = None

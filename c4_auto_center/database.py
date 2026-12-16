@@ -172,8 +172,12 @@ class Database:
 
     def _init_schema(self):
         self.conn.executescript(SCHEMA)
+        # Catálogo intencionalmente vazio (Começar do zero marcando
+        # "também excluir serviços e preços") não volta sozinho.
+        empty_catalog = self._one(
+            "SELECT value FROM settings WHERE key='services_catalog_empty'")
         count = self.conn.execute("SELECT COUNT(*) FROM services").fetchone()[0]
-        if count == 0:
+        if count == 0 and not (empty_catalog and empty_catalog["value"] == "1"):
             self.conn.executemany(
                 "INSERT INTO services (name, category, price_cents, duration_min, description)"
                 " VALUES (?, ?, ?, ?, ?)",
@@ -200,9 +204,11 @@ class Database:
         return dict(row) if row else None
 
     @staticmethod
-    def _require(value, field):
+    def _require(value, field, field_key="name"):
         if value is None or (isinstance(value, str) and not value.strip()):
-            raise ValidationError(f"Informe {field}.")
+            raise ValidationError(
+                f"Informe {field}. Este campo é obrigatório.",
+                field=field_key)
         return value.strip() if isinstance(value, str) else value
 
     # ---------- configurações ----------
@@ -285,7 +291,7 @@ class Database:
 
     def create_vehicle(self, client_id, plate, brand="", model="", year=None, color="", km=0):
         if not self.get_client(client_id):
-            raise ValidationError("Selecione um cliente válido.")
+            raise ValidationError("Cliente: selecione um cliente da lista.", field="client")
         plate = normalize_plate(plate)
         existing = self._one("SELECT id FROM vehicles WHERE plate=?", (plate,))
         if existing:
@@ -355,7 +361,7 @@ class Database:
     def create_service(self, name, category="Geral", price_cents=0, duration_min=60, description=""):
         name = self._require(name, "o nome do serviço")
         if price_cents < 0:
-            raise ValidationError("O preço não pode ser negativo.")
+            raise ValidationError("Preço: não pode ser negativo. Lance um valor em reais, ex.: 180,00.", field="price")
         cur = self.conn.execute(
             "INSERT INTO services (name, category, price_cents, duration_min, description)"
             " VALUES (?, ?, ?, ?, ?)",
@@ -369,7 +375,7 @@ class Database:
                        duration_min=60, description=""):
         name = self._require(name, "o nome do serviço")
         if price_cents < 0:
-            raise ValidationError("O preço não pode ser negativo.")
+            raise ValidationError("Preço: não pode ser negativo. Lance um valor em reais, ex.: 180,00.", field="price")
         self.conn.execute(
             "UPDATE services SET name=?, category=?, price_cents=?, duration_min=?,"
             " description=? WHERE id=?",
@@ -412,7 +418,9 @@ class Database:
     def create_part(self, name, code="", cost_cents=0, sale_cents=0, stock=0, min_stock=0):
         name = self._require(name, "o nome da peça")
         if min(cost_cents, sale_cents, stock, min_stock) < 0:
-            raise ValidationError("Preços e quantidades não podem ser negativos.")
+            raise ValidationError(
+                "Preços e quantidades não podem ser negativos. Confira "
+                "custo, preço de venda, estoque e estoque mínimo.")
         cur = self.conn.execute(
             "INSERT INTO parts (name, code, cost_cents, sale_cents, stock, min_stock)"
             " VALUES (?, ?, ?, ?, ?, ?)",
@@ -424,7 +432,9 @@ class Database:
     def update_part(self, part_id, name, code="", cost_cents=0, sale_cents=0, stock=0, min_stock=0):
         name = self._require(name, "o nome da peça")
         if min(cost_cents, sale_cents, stock, min_stock) < 0:
-            raise ValidationError("Preços e quantidades não podem ser negativos.")
+            raise ValidationError(
+                "Preços e quantidades não podem ser negativos. Confira "
+                "custo, preço de venda, estoque e estoque mínimo.")
         self.conn.execute(
             "UPDATE parts SET name=?, code=?, cost_cents=?, sale_cents=?, stock=?,"
             " min_stock=? WHERE id=?",
@@ -471,9 +481,9 @@ class Database:
                 client = self.get_client(other["client_id"])
                 who = client["name"] if client else "outro cliente"
                 raise ValidationError(
-                    f"Conflito de horário: já existe agendamento às {other['time']}"
-                    f" ({who}) neste período. Escolha outro horário ou responsável."
-                )
+                    f"Horário: já existe agendamento às {other['time']}"
+                    f" ({who}) neste período. Escolha outro horário ou "
+                    "responsável.", field="time")
 
     def _validate_vehicle_belongs_to_client(self, client_id, vehicle_id):
         """Veículo (quando informado) tem de ser do cliente selecionado."""
@@ -481,22 +491,27 @@ class Database:
             return
         vehicle = self._one("SELECT * FROM vehicles WHERE id=?", (vehicle_id,))
         if not vehicle:
-            raise ValidationError("Selecione um veículo válido do cliente.")
+            raise ValidationError(
+                "Veículo: selecione um veículo cadastrado para o cliente.",
+                field="vehicle")
         if vehicle["client_id"] != client_id:
             raise ValidationError(
-                "O veículo selecionado pertence a outro cliente. "
-                "Selecione um veículo cadastrado para o cliente escolhido.")
+                "Veículo: o veículo selecionado pertence a outro cliente. "
+                "Selecione um dos veículos cadastrados para o cliente "
+                "escolhido.", field="vehicle")
 
     def create_appointment(self, client_id, vehicle_id=None, service_id=None, date_text=None,
                            time_text=None, duration_min=60, responsible="", notes=""):
         if not self.get_client(client_id):
-            raise ValidationError("Selecione um cliente válido.")
+            raise ValidationError("Cliente: selecione um cliente da lista.", field="client")
         self._validate_vehicle_belongs_to_client(client_id, vehicle_id)
-        date_iso = parse_date(date_text)
-        time_hhmm = parse_time(time_text)
+        date_iso = parse_date(date_text, "Data", field_key="date")
+        time_hhmm = parse_time(time_text, "Hora", field_key="time")
         duration_min = int(duration_min or 60)
         if duration_min <= 0:
-            raise ValidationError("A duração deve ser maior que zero.")
+            raise ValidationError(
+                "Duração (min): deve ser maior que zero, ex.: 60.",
+                field="duration")
         self._check_conflict(date_iso, time_hhmm, duration_min, responsible, vehicle_id)
         cur = self.conn.execute(
             "INSERT INTO appointments (client_id, vehicle_id, service_id, date, time,"
@@ -562,7 +577,7 @@ class Database:
                              km=0, appointment_id=None, quote_id=None,
                              _validate_vehicle=True):
         if not self.get_client(client_id):
-            raise ValidationError("Selecione um cliente válido.")
+            raise ValidationError("Cliente: selecione um cliente da lista.", field="client")
         if _validate_vehicle:
             self._validate_vehicle_belongs_to_client(client_id, vehicle_id)
         cur = self.conn.execute(
@@ -603,6 +618,10 @@ class Database:
 
     def update_service_order(self, os_id, mechanic=None, problem=None, diagnosis=None,
                              km=None, discount_cents=None):
+        if discount_cents is not None and int(discount_cents) < 0:
+            raise ValidationError(
+                "Desconto (R$): não pode ser negativo. Lance 0 ou um "
+                "valor em reais, ex.: 20,00.", field="discount")
         order = self.get_service_order(os_id)
         if not order:
             raise ValidationError("Ordem de serviço não encontrada.")
@@ -674,7 +693,9 @@ class Database:
         description = self._require(description, "a descrição do item")
         qty = float(qty or 0)
         if qty <= 0:
-            raise ValidationError("A quantidade deve ser maior que zero.")
+            raise ValidationError(
+                "Quantidade: deve ser maior que zero, ex.: 1 ou 0,5.",
+                field="qty")
         if kind == "peca" and ref_id:
             part = self.get_part(ref_id)
             if not part:
@@ -744,10 +765,14 @@ class Database:
     # ---------- orçamentos ----------
     def create_quote(self, client_id, vehicle_id=None, valid_until=None,
                      discount_cents=0, notes=""):
+        if int(discount_cents or 0) < 0:
+            raise ValidationError(
+                "Desconto (R$): não pode ser negativo. Lance 0 ou um "
+                "valor em reais, ex.: 20,00.", field="discount")
         if not self.get_client(client_id):
-            raise ValidationError("Selecione um cliente válido.")
+            raise ValidationError("Cliente: selecione um cliente da lista.", field="client")
         self._validate_vehicle_belongs_to_client(client_id, vehicle_id)
-        valid_iso = parse_date(valid_until) if valid_until else \
+        valid_iso = parse_date(valid_until, "Validade", field_key="valid_until") if valid_until else \
             (date.today() + timedelta(days=15)).isoformat()
         cur = self.conn.execute(
             "INSERT INTO quotes (client_id, vehicle_id, valid_until, discount_cents, notes)"
@@ -759,6 +784,10 @@ class Database:
 
     def update_quote(self, quote_id, status=None, valid_until=None, discount_cents=None,
                      notes=None):
+        if discount_cents is not None and int(discount_cents) < 0:
+            raise ValidationError(
+                "Desconto (R$): não pode ser negativo. Lance 0 ou um "
+                "valor em reais, ex.: 20,00.", field="discount")
         quote = self.get_quote(quote_id)
         if not quote:
             raise ValidationError("Orçamento não encontrado.")
@@ -768,7 +797,7 @@ class Database:
             "UPDATE quotes SET status=?, valid_until=?, discount_cents=?, notes=? WHERE id=?",
             (
                 status or quote["status"],
-                parse_date(valid_until) if valid_until else quote["valid_until"],
+                parse_date(valid_until, "Validade", field_key="valid_until") if valid_until else quote["valid_until"],
                 quote["discount_cents"] if discount_cents is None else int(discount_cents),
                 quote["notes"] if notes is None else notes.strip(),
                 quote_id,
@@ -830,7 +859,9 @@ class Database:
             raise ValidationError("Orçamento não encontrado.")
         description = self._require(description, "a descrição do item")
         if float(qty or 0) <= 0:
-            raise ValidationError("A quantidade deve ser maior que zero.")
+            raise ValidationError(
+                "Quantidade: deve ser maior que zero, ex.: 1 ou 0,5.",
+                field="qty")
         cur = self.conn.execute(
             "INSERT INTO quote_items (quote_id, service_id, description, qty, unit_cents)"
             " VALUES (?, ?, ?, ?, ?)",
@@ -892,7 +923,7 @@ class Database:
             raise ValidationError("Esta conta já está paga.")
         self.conn.execute(
             "UPDATE receivables SET status='pago', paid_at=?, payment_method=? WHERE id=?",
-            (parse_date(paid_date) if paid_date else today_iso(),
+            (parse_date(paid_date, "Data do pagamento", field_key="date") if paid_date else today_iso(),
              (payment_method or "Pix").strip(), receivable_id),
         )
         self.conn.commit()
@@ -1076,10 +1107,14 @@ class Database:
         self.conn.execute("PRAGMA foreign_keys = ON")
         self._init_schema()
 
-    def reset_data(self):
+    def reset_data(self, delete_services=False):
         """Começar do zero: apaga os cadastros e movimentos, mantém as
-        configurações (dados da oficina e espelho da licença) e restaura
-        o catálogo padrão de serviços. Não mexe no teste/ativação."""
+        configurações (dados da oficina e espelho da licença).
+
+        delete_services=False restaura o catálogo padrão de serviços;
+        True exclui também serviços e preços e o catálogo fica vazio
+        (não volta sozinho ao reabrir). Não mexe no teste/ativação.
+        """
         tables = ["receivables", "os_items", "service_orders", "quote_items",
                   "quotes", "appointments", "vehicles", "clients", "parts",
                   "services"]
@@ -1090,10 +1125,20 @@ class Database:
             self.conn.execute(
                 "DELETE FROM sqlite_sequence WHERE name IN (%s)"
                 % ",".join("?" * len(tables)), tables)
-            self.conn.executemany(
-                "INSERT INTO services (name, category, price_cents,"
-                " duration_min, description) VALUES (?, ?, ?, ?, ?)",
-                DEFAULT_SERVICES)
+            if delete_services:
+                self.conn.execute(
+                    "INSERT INTO settings (key, value) VALUES"
+                    " ('services_catalog_empty', '1')"
+                    " ON CONFLICT(key) DO UPDATE SET value='1'")
+            else:
+                self.conn.execute(
+                    "INSERT INTO settings (key, value) VALUES"
+                    " ('services_catalog_empty', '0')"
+                    " ON CONFLICT(key) DO UPDATE SET value='0'")
+                self.conn.executemany(
+                    "INSERT INTO services (name, category, price_cents,"
+                    " duration_min, description) VALUES (?, ?, ?, ?, ?)",
+                    DEFAULT_SERVICES)
             self.conn.commit()
         finally:
             self.conn.execute("PRAGMA foreign_keys = ON")

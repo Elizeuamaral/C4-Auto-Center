@@ -1,7 +1,9 @@
 """Interface desktop (Tkinter) do C4 Auto Center — somente biblioteca padrão.
 
-v0.4.1: veículo do agendamento/OS/orçamento filtrado pelo cliente
-selecionado e campo "Problema relatado" na agenda.
+v0.5.0: erro de campo não fecha o formulário nem perde o que foi
+digitado, novo agendamento abre vazio, Começar do zero pode excluir
+também serviços e preços, e atualização por pacote assinado nas
+Configurações (sem desinstalar, preservando dados e ativação).
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ from .exporter import (
     suggested_quote_pdf_filename,
 )
 from .reports import REPORT_TYPES, build_report, generate_report, suggested_filename
+from .updater import apply_update, inspect_package
 from .utils import (
     ValidationError,
     format_brl,
@@ -31,6 +34,7 @@ from .utils import (
     parse_date,
     parse_int,
     parse_money,
+    parse_qty,
 )
 
 WEEKDAYS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -107,7 +111,7 @@ PAGE_SUBTITLES = {
     "pecas": "Controle de peças, custos, preços de venda e estoque mínimo",
     "financeiro": "Contas a receber geradas na entrega das ordens de serviço",
     "relatorios": "Prévia do período e geração de relatórios em PDF ou planilha (CSV)",
-    "config": "Dados da oficina, licença e ativação, backup e começar do zero",
+    "config": "Dados da oficina, licença, atualização, backup e começar do zero",
 }
 
 FONT = "TkDefaultFont"  # substituído em setup_theme() pela melhor fonte disponível
@@ -448,14 +452,30 @@ def status_pill(parent, text, status, bg=CARD_BG):
     return pill
 
 
+def checked(field_key, func):
+    """Executa func() marcando o campo no erro, para a tela focar nele."""
+    try:
+        return func()
+    except ValidationError as exc:
+        if exc.field is None:
+            exc.field = field_key
+        raise
+
+
 class FormDialog(tk.Toplevel):
     """Diálogo de formulário genérico. fields: (chave, rótulo, tipo, opções).
 
     on_change: dict opcional {chave: função(vars)} chamado quando o campo
     muda (ex.: selecionar o serviço preenche a duração do agendamento).
+    on_submit: função(dados) que valida e grava. Se levantar
+    ValidationError, o aviso aparece, o usuário aperta OK e volta ao
+    MESMO formulário, com tudo que digitou preservado, para corrigir —
+    a tela só fecha quando grava com sucesso (ou em Cancelar).
     """
 
-    def __init__(self, parent, title, fields, initial=None, on_change=None):
+    def __init__(self, parent, title, fields, initial=None, on_change=None,
+                 on_submit=None):
+        self.on_submit = on_submit
         super().__init__(parent)
         self.title(title)
         self.configure(bg=CARD_BG)
@@ -504,7 +524,32 @@ class FormDialog(tk.Toplevel):
         self.wait_window()
 
     def _save(self):
-        self.result = {key: var.get().strip() for key, var in self.vars.items()}
+        data = {key: var.get().strip() for key, var in self.vars.items()}
+        if self.on_submit is not None:
+            try:
+                self.on_submit(data)
+            except ValidationError as exc:
+                messagebox.showwarning(
+                    "Verifique os dados",
+                    f"{exc}\n\nCorrija o campo e clique em Salvar de novo. "
+                    "Nada do que você digitou foi perdido.",
+                    parent=self)
+                widget = self.widgets.get(exc.field) if exc.field else None
+                if widget is not None:
+                    widget.focus_set()
+                    if hasattr(widget, "selection_range"):
+                        try:
+                            widget.selection_range(0, "end")
+                        except tk.TclError:
+                            pass
+                return
+            except Exception as exc:  # proteção da UI: não perde o formulário
+                messagebox.showerror(
+                    "Não consegui salvar",
+                    f"{exc}\n\nO formulário continua aberto com os dados "
+                    "que você digitou.", parent=self)
+                return
+        self.result = data
         self.destroy()
 
 
@@ -608,11 +653,24 @@ class App:
             title += " — Demonstração (dados fictícios)"
         self.root.title(title)
         self.root.configure(bg=CONTENT_BG)
+        # Ícone da marca na janela/barra de tarefas (mesmo do atalho).
+        try:
+            icon_path = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "assets", "c4-auto-center.png")
+            if os.path.isfile(icon_path):
+                self._window_icon = tk.PhotoImage(file=icon_path)
+                self.root.iconphoto(True, self._window_icon)
+        except tk.TclError:
+            pass
         width = min(1280, self.root.winfo_screenwidth() - 40)
         height = min(800, self.root.winfo_screenheight() - 60)
         self.root.geometry(f"{width}x{height}")
         self.root.minsize(1080, 720)
         center_window(self.root, None)
+        # Pasta do programa (para aplicar atualização sem desinstalar).
+        self.install_dir = os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))
         self.agenda_mode = "semana"
         self.agenda_anchor = date.today()
         self.selected_day = date.today()
@@ -834,7 +892,10 @@ class App:
             try:
                 workshop = self.license.activate(code)
             except ValidationError as exc:
-                error_label.configure(text=str(exc))
+                error_label.configure(
+                    text=f"{exc} Confira o código colado e tente de novo "
+                         "— ele continua no campo acima.")
+                code_text.focus_set()
                 return False
             on_success(workshop)
             return True
@@ -1036,14 +1097,26 @@ class App:
         if key == "relatorios":
             self.refresh_reports()
 
-    def guard(self, func):
-        """Executa ação mostrando erros de validação em mensagem clara."""
+    def guard(self, func, parent=None, widgets=None):
+        """Executa ação mostrando erros de validação em mensagem clara.
+
+        A tela de origem NÃO fecha em erro: o aviso aparece, o usuário
+        aperta OK e continua no mesmo formulário, com os dados digitados,
+        focando o campo com problema quando ele é conhecido.
+        """
+        parent = parent or self.root
         try:
             return func()
         except ValidationError as exc:
-            messagebox.showwarning("Verifique os dados", str(exc), parent=self.root)
+            messagebox.showwarning(
+                "Verifique os dados",
+                f"{exc}\n\nCorrija o campo e tente de novo. Nada do que "
+                "você digitou foi perdido.", parent=parent)
+            widget = (widgets or {}).get(exc.field) if exc.field else None
+            if widget is not None:
+                widget.focus_set()
         except Exception as exc:  # pragma: no cover - proteção da UI
-            messagebox.showerror("Erro inesperado", str(exc), parent=self.root)
+            messagebox.showerror("Erro inesperado", str(exc), parent=parent)
         return None
 
     def open_generated_file(self, path, parent=None):
@@ -1067,9 +1140,11 @@ class App:
                 f"Não consegui abrir automaticamente ({exc}).\n"
                 f"O arquivo está salvo em:\n{path}", parent=parent)
 
-    def ask(self, title, fields, initial=None, on_change=None):
-        return FormDialog(self.root, title, fields, initial,
-                          on_change=on_change).result
+    def ask(self, title, fields, initial=None, on_change=None, on_submit=None):
+        dialog = FormDialog(self.root, title, fields, initial,
+                            on_change=on_change, on_submit=on_submit)
+        self._last_form_dialog = dialog
+        return dialog.result
 
     def client_options(self):
         clients = self.db.list_clients()
@@ -1085,7 +1160,7 @@ class App:
 
     NO_VEHICLE_LABEL = "(nenhum veículo cadastrado para este cliente)"
 
-    def client_vehicle_picker(self, client_map):
+    def client_vehicle_picker(self, client_map, start_blank=False):
         """Cliente + veículo dependente: só carros do cliente selecionado.
 
         Retorna (cliente_inicial, opções_iniciais, mapa_mutável,
@@ -1105,10 +1180,21 @@ class App:
             initial = next(iter(labels)) if len(labels) == 1 else "(nenhum)"
             return options, initial
 
-        first_client = next(iter(client_map))
-        options, initial_vehicle = options_for(first_client)
+        if start_blank:
+            # Novo agendamento abre sem nada preenchido: cliente e
+            # veículo vazios até o usuário escolher.
+            vehicle_map.clear()
+            first_client, options, initial_vehicle = "", [""], ""
+        else:
+            first_client = next(iter(client_map))
+            options, initial_vehicle = options_for(first_client)
 
         def on_client_change(vars_, widgets):
+            if not vars_["client"].get():
+                vehicle_map.clear()
+                widgets["vehicle"].configure(values=[""])
+                vars_["vehicle"].set("")
+                return
             new_options, suggested = options_for(vars_["client"].get())
             widgets["vehicle"].configure(values=new_options)
             # Limpa seleção de outro cliente; com um carro só, pré-seleciona.
@@ -1561,10 +1647,13 @@ class App:
                                 parent=self.root)
             self.show_tab("clientes")
             return
-        (first_client, vehicle_options, vehicle_map,
-         initial_vehicle, on_client_change) = self.client_vehicle_picker(client_map)
+        # Abre sem nada preenchido: cliente, veículo, serviço, data,
+        # hora, duração, responsável e problema relatado vazios.
+        (_blank, vehicle_options, vehicle_map,
+         _initial_vehicle, on_client_change) = self.client_vehicle_picker(
+            client_map, start_blank=True)
         services = self.db.list_services()
-        service_map = {"(nenhum)": None}
+        service_map = {"": None, "(nenhum)": None}
         for service in services:
             service_map[f"{service['name']} — {format_brl(service['price_cents'])}"] = \
                 service["id"]
@@ -1572,13 +1661,37 @@ class App:
         def fill_duration(vars_, _widgets=None):
             # Ao selecionar/trocar o serviço, a duração vem do tempo
             # estimado do catálogo; continua editável manualmente depois.
-            service_id = service_map.get(vars_["service"].get())
+            chosen = vars_["service"].get()
+            if not chosen:
+                vars_["duration"].set("")
+                return
+            service_id = service_map.get(chosen)
             vars_["duration"].set(str(self.db.service_duration(service_id)))
 
-        first_service = next((label for label in service_map
-                              if service_map[label] is not None), "(nenhum)")
+        created = {}
+
+        def create(data):
+            if not data["client"]:
+                raise ValidationError(
+                    "Cliente: selecione o cliente do agendamento.",
+                    field="client")
+            if not data["duration"]:
+                raise ValidationError(
+                    "Duração (min): informe a duração em minutos, ex.: 60. "
+                    "Ao selecionar um serviço, ela preenche sozinha.",
+                    field="duration")
+            created["id"] = self.db.create_appointment(
+                client_map[data["client"]], vehicle_map.get(data["vehicle"]),
+                service_map.get(data["service"]),
+                checked("date", lambda: data["date"]),
+                checked("time", lambda: data["time"]),
+                checked("duration", lambda: parse_int(
+                    data["duration"], "Duração (min)", minimum=1)),
+                data["responsible"], data["notes"])
+            self.refresh_all()
+
         data = self.ask("Novo agendamento", [
-            ("client", "Cliente", "combo", list(client_map)),
+            ("client", "Cliente", "combo", [""] + list(client_map)),
             ("vehicle", "Veículo", "combo", vehicle_options),
             ("service", "Serviço", "combo", list(service_map)),
             ("date", "Data (dd/mm/aaaa)", "text", None),
@@ -1586,26 +1699,13 @@ class App:
             ("duration", "Duração (min)", "text", None),
             ("responsible", "Responsável", "text", None),
             ("notes", "Problema relatado", "text", None),
-        ], {"client": first_client, "vehicle": initial_vehicle,
-            "service": first_service,
-            "date": format_date_br(self.selected_day.isoformat()),
-            "time": "09:00",
-            "duration": str(self.db.service_duration(
-                service_map.get(first_service)))},
-            on_change={"service": fill_duration, "client": on_client_change})
-        if not data:
-            return
-
-        def create():
-            appt_id = self.db.create_appointment(
-                client_map[data["client"]], vehicle_map.get(data["vehicle"]),
-                service_map.get(data["service"]), data["date"], data["time"],
-                parse_int(data["duration"] or "60", "A duração", minimum=1),
-                data["responsible"], data["notes"])
-            messagebox.showinfo("Agenda", f"Agendamento #{appt_id} criado.",
-                                parent=self.root)
-            self.refresh_all()
-        self.guard(create)
+        ], {}, on_change={"service": fill_duration,
+                          "client": on_client_change},
+            on_submit=create)
+        if data and created.get("id"):
+            messagebox.showinfo(
+                "Agenda", f"Agendamento #{created['id']} criado.",
+                parent=self.root)
 
     def checkin_selected(self):
         appt_id = selected_id(self.agenda_tree)
@@ -1885,6 +1985,16 @@ class App:
             return
         (first_client, vehicle_options, vehicle_map,
          initial_vehicle, on_client_change) = self.client_vehicle_picker(client_map)
+        created = {}
+
+        def create(data):
+            created["id"] = self.db.create_service_order(
+                client_map[data["client"]], vehicle_map.get(data["vehicle"]),
+                mechanic=data["mechanic"], problem=data["problem"],
+                km=checked("km", lambda: parse_int(
+                    data["km"], "KM atual", minimum=0)))
+            self.refresh_all()
+
         data = self.ask("Nova ordem de serviço", [
             ("client", "Cliente", "combo", list(client_map)),
             ("vehicle", "Veículo", "combo", vehicle_options),
@@ -1892,18 +2002,9 @@ class App:
             ("problem", "Problema relatado", "text", None),
             ("km", "KM atual", "text", None),
         ], {"client": first_client, "vehicle": initial_vehicle},
-            on_change={"client": on_client_change})
-        if not data:
-            return
-
-        def create():
-            os_id = self.db.create_service_order(
-                client_map[data["client"]], vehicle_map.get(data["vehicle"]),
-                mechanic=data["mechanic"], problem=data["problem"],
-                km=parse_int(data["km"], "O KM", minimum=0))
-            self.refresh_all()
-            self.os_detail(os_id)
-        self.guard(create)
+            on_change={"client": on_client_change}, on_submit=create)
+        if data and created.get("id"):
+            self.os_detail(created["id"])
 
     def os_detail(self, os_id):
         order = self.db.get_service_order(os_id)
@@ -1942,6 +2043,7 @@ class App:
         fields.columnconfigure(1, weight=1)
         fields.columnconfigure(3, weight=1)
         vars_ = {}
+        field_widgets = {}
 
         def add_field(row, col, key, field_label, span=1):
             label(fields, field_label, fg=TEXT_SECONDARY).grid(
@@ -1951,8 +2053,10 @@ class App:
                 else str(order.get(key) or "")
             var = tk.StringVar(value=initial)
             vars_[key] = var
-            EntryField(fields, textvariable=var, width=24).grid(
-                row=row, column=col + 1, columnspan=span, sticky="ew", pady=5)
+            widget = EntryField(fields, textvariable=var, width=24)
+            widget.grid(row=row, column=col + 1, columnspan=span,
+                        sticky="ew", pady=5)
+            field_widgets[key] = widget
 
         add_field(0, 0, "mechanic", "Mecânico")
         add_field(0, 2, "km", "KM")
@@ -2005,27 +2109,41 @@ class App:
             self.db.update_service_order(
                 os_id, mechanic=vars_["mechanic"].get(), problem=vars_["problem"].get(),
                 diagnosis=vars_["diagnosis"].get(),
-                km=parse_int(vars_["km"].get(), "O KM", minimum=0),
-                discount_cents=parse_money(vars_["discount"].get()))
+                km=parse_int(vars_["km"].get(), "KM", minimum=0,
+                             field_key="km"),
+                discount_cents=parse_money(
+                    vars_["discount"].get(), "Desconto (R$)",
+                    field_key="discount"))
             reload_items()
             self.refresh_all()
 
         def add_service():
             services = self.db.list_services()
+            if not services:
+                messagebox.showinfo(
+                    "OS", "Nenhum serviço no catálogo. Cadastre em "
+                    "\"Serviços e preços\" primeiro.", parent=dialog)
+                return
             mapping = {f"{s['name']} — {format_brl(s['price_cents'])}": s
                        for s in services}
-            data = FormDialog(dialog, "Adicionar serviço", [
+
+            def submit(data):
+                service = mapping.get(data["service"])
+                if service is None:
+                    raise ValidationError(
+                        "Serviço: selecione um serviço da lista.",
+                        field="service")
+                self.db.add_os_item(
+                    os_id, "servico", service["id"], service["name"],
+                    parse_qty(data["qty"]), service["price_cents"])
+                reload_items()
+                self.refresh_all()
+
+            FormDialog(dialog, "Adicionar serviço", [
                 ("service", "Serviço", "combo", list(mapping)),
                 ("qty", "Quantidade", "text", None),
-            ], {"service": next(iter(mapping), ""), "qty": "1"}).result
-            if not data:
-                return
-            service = mapping[data["service"]]
-            self.guard(lambda: (
-                self.db.add_os_item(os_id, "servico", service["id"], service["name"],
-                                    float(data["qty"].replace(",", ".") or 1),
-                                    service["price_cents"]),
-                reload_items(), self.refresh_all()))
+            ], {"service": next(iter(mapping), ""), "qty": "1"},
+                on_submit=submit)
 
         def add_part():
             parts = self.db.list_parts()
@@ -2034,18 +2152,22 @@ class App:
                 return
             mapping = {f"{p['name']} — {format_brl(p['sale_cents'])}"
                        f" (estoque {p['stock']})": p for p in parts}
-            data = FormDialog(dialog, "Adicionar peça", [
+
+            def submit(data):
+                part = mapping.get(data["part"])
+                if part is None:
+                    raise ValidationError(
+                        "Peça: selecione uma peça da lista.", field="part")
+                self.db.add_os_item(
+                    os_id, "peca", part["id"], part["name"],
+                    parse_qty(data["qty"]), part["sale_cents"])
+                reload_items()
+                self.refresh_all()
+
+            FormDialog(dialog, "Adicionar peça", [
                 ("part", "Peça", "combo", list(mapping)),
                 ("qty", "Quantidade", "text", None),
-            ], {"part": next(iter(mapping)), "qty": "1"}).result
-            if not data:
-                return
-            part = mapping[data["part"]]
-            self.guard(lambda: (
-                self.db.add_os_item(os_id, "peca", part["id"], part["name"],
-                                    float(data["qty"].replace(",", ".") or 1),
-                                    part["sale_cents"]),
-                reload_items(), self.refresh_all()))
+            ], {"part": next(iter(mapping)), "qty": "1"}, on_submit=submit)
 
         def remove_item():
             item_id = selected_id(items_tree)
@@ -2067,7 +2189,18 @@ class App:
                 parent=dialog, defaultextension=".html",
                 initialfile=f"os-{os_id}.html", filetypes=[("HTML", "*.html")])
             if path:
-                self.guard(lambda: save_fields())
+                try:
+                    save_fields()
+                except ValidationError as exc:
+                    messagebox.showwarning(
+                        "Verifique os dados",
+                        f"{exc}\n\nCorrija o campo e tente de novo. "
+                        "Nada do que você digitou foi perdido.",
+                        parent=dialog)
+                    widget = field_widgets.get(exc.field)
+                    if widget is not None:
+                        widget.focus_set()
+                    return
                 export_service_order_html(self.db, os_id, path)
                 messagebox.showinfo("Exportar", f"Arquivo gerado:\n{path}\n"
                                     "Abra no navegador para imprimir.", parent=dialog)
@@ -2081,14 +2214,15 @@ class App:
                     f" #{receivable_id} gerada no Financeiro.", parent=dialog)
                 dialog.destroy()
                 self.refresh_all()
-            self.guard(do_deliver)
+            self.guard(do_deliver, parent=dialog, widgets=field_widgets)
 
         ttk.Button(buttons, text="Exportar/imprimir (HTML)",
                    style="Secondary.TButton", command=export).pack(side="left")
         ttk.Button(buttons, text="Entregar e gerar cobrança",
                    style="Primary.TButton", command=deliver).pack(side="right")
         ttk.Button(buttons, text="Salvar dados", style="Secondary.TButton",
-                   command=lambda: self.guard(save_fields)).pack(
+                   command=lambda: self.guard(save_fields, parent=dialog,
+                                               widgets=field_widgets)).pack(
                        side="right", padx=(0, 8))
         ttk.Button(buttons, text="Fechar", style="Secondary.TButton",
                    command=dialog.destroy).pack(side="right", padx=(0, 8))
@@ -2152,6 +2286,17 @@ class App:
             return
         (first_client, vehicle_options, vehicle_map,
          initial_vehicle, on_client_change) = self.client_vehicle_picker(client_map)
+        created = {}
+
+        def create(data):
+            created["id"] = self.db.create_quote(
+                client_map[data["client"]], vehicle_map.get(data["vehicle"]),
+                checked("valid_until", lambda: data["valid_until"]),
+                checked("discount", lambda: parse_money(
+                    data["discount"], "Desconto (R$)")),
+                data["notes"])
+            self.refresh_all()
+
         data = self.ask("Novo orçamento", [
             ("client", "Cliente", "combo", list(client_map)),
             ("vehicle", "Veículo", "combo", vehicle_options),
@@ -2160,17 +2305,10 @@ class App:
             ("notes", "Observações", "text", None),
         ], {"client": first_client, "vehicle": initial_vehicle,
             "valid_until": format_date_br((date.today() + timedelta(days=15)).isoformat()),
-            "discount": "0,00"}, on_change={"client": on_client_change})
-        if not data:
-            return
-
-        def create():
-            quote_id = self.db.create_quote(
-                client_map[data["client"]], vehicle_map.get(data["vehicle"]),
-                data["valid_until"], parse_money(data["discount"]), data["notes"])
-            self.refresh_all()
-            self.quote_detail(quote_id)
-        self.guard(create)
+            "discount": "0,00"}, on_change={"client": on_client_change},
+            on_submit=create)
+        if data and created.get("id"):
+            self.quote_detail(created["id"])
 
     def quote_detail_selected(self):
         quote_id = selected_id(self.quotes_tree)
@@ -2223,8 +2361,9 @@ class App:
                          side="left", padx=(8, 20))
         label(options, "Desconto (R$):", fg=TEXT_SECONDARY).pack(side="left")
         discount_var = tk.StringVar(value=money_entry(quote["discount_cents"]))
-        EntryField(options, textvariable=discount_var, width=14).pack(
-            side="left", padx=(8, 0))
+        discount_widget = EntryField(options, textvariable=discount_var,
+                                     width=14)
+        discount_widget.pack(side="left", padx=(8, 0))
         total_label = label(options, "", size=12, bold=True, fg=ACCENT_PRESSED)
         total_label.pack(side="right")
 
@@ -2253,27 +2392,41 @@ class App:
 
         def save_quote():
             status = {v: k for k, v in QUOTE_STATUS_LABELS.items()}[status_var.get()]
-            self.db.update_quote(quote_id, status=status,
-                                 discount_cents=parse_money(discount_var.get()))
+            self.db.update_quote(
+                quote_id, status=status,
+                discount_cents=parse_money(discount_var.get(),
+                                           "Desconto (R$)",
+                                           field_key="discount"))
             reload_items()
             self.refresh_all()
 
         def add_item():
             services = self.db.list_services()
+            if not services:
+                messagebox.showinfo(
+                    "Orçamento", "Nenhum serviço no catálogo. Cadastre em "
+                    "\"Serviços e preços\" primeiro.", parent=dialog)
+                return
             mapping = {f"{s['name']} — {format_brl(s['price_cents'])}": s
                        for s in services}
-            data = FormDialog(dialog, "Adicionar item do catálogo", [
+
+            def submit(data):
+                service = mapping.get(data["service"])
+                if service is None:
+                    raise ValidationError(
+                        "Serviço: selecione um serviço da lista.",
+                        field="service")
+                self.db.add_quote_item(
+                    quote_id, service["name"], parse_qty(data["qty"]),
+                    service["price_cents"], service["id"])
+                reload_items()
+                self.refresh_all()
+
+            FormDialog(dialog, "Adicionar item do catálogo", [
                 ("service", "Serviço", "combo", list(mapping)),
                 ("qty", "Quantidade", "text", None),
-            ], {"service": next(iter(mapping), ""), "qty": "1"}).result
-            if not data:
-                return
-            service = mapping[data["service"]]
-            self.guard(lambda: (
-                self.db.add_quote_item(quote_id, service["name"],
-                                       float(data["qty"].replace(",", ".") or 1),
-                                       service["price_cents"], service["id"]),
-                reload_items(), self.refresh_all()))
+            ], {"service": next(iter(mapping), ""), "qty": "1"},
+                on_submit=submit)
 
         def remove_item():
             item_id = selected_id(items_tree)
@@ -2298,14 +2451,24 @@ class App:
                 dialog.destroy()
                 self.refresh_all()
                 self.show_tab("os")
-            self.guard(do_approve)
+            self.guard(do_approve, parent=dialog,
+                       widgets={"discount": discount_widget})
 
         def export():
             path = filedialog.asksaveasfilename(
                 parent=dialog, defaultextension=".html",
                 initialfile=f"orcamento-{quote_id}.html", filetypes=[("HTML", "*.html")])
             if path:
-                self.guard(save_quote)
+                try:
+                    save_quote()
+                except ValidationError as exc:
+                    messagebox.showwarning(
+                        "Verifique os dados",
+                        f"{exc}\n\nCorrija o campo e tente de novo. "
+                        "Nada do que você digitou foi perdido.",
+                        parent=dialog)
+                    discount_widget.focus_set()
+                    return
                 export_quote_html(self.db, quote_id, path)
                 self.open_generated_file(path, parent=dialog)
 
@@ -2319,7 +2482,8 @@ class App:
         ttk.Button(buttons, text="Aprovar (gera OS)", style="Primary.TButton",
                    command=approve).pack(side="right")
         ttk.Button(buttons, text="Salvar", style="Secondary.TButton",
-                   command=lambda: self.guard(save_quote)).pack(
+                   command=lambda: self.guard(save_quote, parent=dialog,
+                                               widgets={"discount": discount_widget})).pack(
                        side="right", padx=(0, 8))
         ttk.Button(buttons, text="Fechar", style="Secondary.TButton",
                    command=dialog.destroy).pack(side="right", padx=(0, 8))
@@ -2353,6 +2517,12 @@ class App:
             if before is not None:
                 before()
             export_quote_pdf(self.db, quote_id, path)
+        except ValidationError as exc:
+            messagebox.showwarning(
+                "Verifique os dados",
+                f"{exc}\n\nCorrija o campo e tente gerar o PDF de novo. "
+                "Nada do que você digitou foi perdido.", parent=parent)
+            return None
         except (OSError, ValueError) as exc:
             messagebox.showerror(
                 "Gerar PDF",
@@ -2429,44 +2599,48 @@ class App:
         set_empty(self.services_tree,
                   None if services else "Nenhum serviço encontrado para essa busca.")
 
-    def _service_form(self, title, initial=None):
+    def _service_form(self, title, initial, on_values):
+        """Formulário de serviço; on_values(valores) grava. Erro de campo
+        mantém a tela aberta com tudo digitado."""
         initial = initial or {}
-        data = self.ask(title, [
+
+        def submit(data):
+            if not data["name"]:
+                raise ValidationError(
+                    "Nome do serviço: informe o nome, ex.: Troca de óleo.",
+                    field="name")
+            on_values((
+                data["name"], data["category"],
+                parse_money(data["price"], "Preço (R$)", field_key="price"),
+                parse_int(data["duration"] or "60", "Tempo estimado (min)",
+                          minimum=1, field_key="duration"),
+                data["description"]))
+
+        return self.ask(title, [
             ("name", "Nome do serviço", "text", None),
             ("category", "Categoria", "text", None),
             ("price", "Preço (R$)", "text", None),
             ("duration", "Tempo estimado (min)", "text", None),
             ("description", "Descrição", "text", None),
-        ], {"name": initial.get("name", ""), "category": initial.get("category", "Geral"),
+        ], {"name": initial.get("name", ""),
+            "category": initial.get("category", "Geral"),
             "price": money_entry(initial.get("price_cents", 0)),
             "duration": str(initial.get("duration_min", 60)),
-            "description": initial.get("description", "")})
-        if not data:
-            return None
-        return (data["name"], data["category"], parse_money(data["price"]),
-                parse_int(data["duration"] or "60", "O tempo estimado", minimum=1),
-                data["description"])
+            "description": initial.get("description", "")},
+            on_submit=submit)
 
     def new_service(self):
-        def create():
-            values = self._service_form("Novo serviço")
-            if values:
-                self.db.create_service(*values)
-                self.refresh_all()
-        self.guard(create)
+        self._service_form("Novo serviço", None, lambda values: (
+            self.db.create_service(*values), self.refresh_all()))
 
     def edit_service(self):
         service_id = selected_id(self.services_tree)
         if not service_id:
             return
-        service = self.db.get_service(service_id)
-
-        def edit():
-            values = self._service_form("Editar serviço", service)
-            if values:
-                self.db.update_service(service_id, *values)
-                self.refresh_all()
-        self.guard(edit)
+        self._service_form("Editar serviço", self.db.get_service(service_id),
+                           lambda values: (
+                               self.db.update_service(service_id, *values),
+                               self.refresh_all()))
 
     def delete_service(self):
         service_id = selected_id(self.services_tree)
@@ -2589,28 +2763,42 @@ class App:
         set_empty(self.history_tree,
                   None if history else "Nenhum atendimento registrado para este cliente.")
 
-    def _client_form(self, title, initial=None):
+    def _client_form(self, title, initial, on_data):
         initial = initial or {}
+
+        def submit(data):
+            if not data["name"]:
+                raise ValidationError(
+                    "Nome: informe o nome do cliente.", field="name")
+            if data["email"] and "@" not in data["email"]:
+                raise ValidationError(
+                    "E-mail: parece incompleto. Lance no formato "
+                    "nome@exemplo.com, ou deixe em branco.", field="email")
+            on_data(data)
+
         return self.ask(title, [
-            ("name", "Nome", "text", None), ("phone", "Telefone/WhatsApp", "text", None),
-            ("email", "E-mail", "text", None), ("document", "CPF/CNPJ", "text", None),
-            ("address", "Endereço", "text", None), ("notes", "Observações", "text", None),
+            ("name", "Nome", "text", None),
+            ("phone", "Telefone/WhatsApp", "text", None),
+            ("email", "E-mail", "text", None),
+            ("document", "CPF/CNPJ", "text", None),
+            ("address", "Endereço", "text", None),
+            ("notes", "Observações", "text", None),
         ], {k: initial.get(k, "") for k in
-            ("name", "phone", "email", "document", "address", "notes")})
+            ("name", "phone", "email", "document", "address", "notes")},
+            on_submit=submit)
 
     def new_client(self):
-        data = self._client_form("Novo cliente")
-        if data:
-            self.guard(lambda: (self.db.create_client(**data), self.refresh_all()))
+        self._client_form("Novo cliente", None, lambda data: (
+            self.db.create_client(**data), self.refresh_all()))
 
     def edit_client(self):
         client_id = selected_id(self.clients_tree)
         if not client_id:
             return
-        data = self._client_form("Editar cliente", self.db.get_client(client_id))
-        if data:
-            self.guard(lambda: (self.db.update_client(client_id, **data),
-                                self.refresh_all()))
+        self._client_form("Editar cliente", self.db.get_client(client_id),
+                          lambda data: (
+                              self.db.update_client(client_id, **data),
+                              self.refresh_all()))
 
     def delete_client(self):
         client_id = selected_id(self.clients_tree)
@@ -2618,20 +2806,32 @@ class App:
                                              parent=self.root):
             self.guard(lambda: (self.db.delete_client(client_id), self.refresh_all()))
 
-    def _vehicle_form(self, title, initial=None):
+    def _vehicle_form(self, title, initial, on_data):
         initial = initial or {}
-        data = self.ask(title, [
+
+        def submit(data):
+            year = parse_int(data["year"], "Ano", minimum=0,
+                             field_key="year") or None
+            if year is not None and not (1950 <= year <= date.today().year + 1):
+                raise ValidationError(
+                    f"Ano: '{data['year']}' não parece um ano de veículo. "
+                    f"Lance um ano entre 1950 e {date.today().year + 1}, "
+                    "ex.: 2021, ou deixe em branco.", field="year")
+            data = dict(data)
+            data["year"] = year
+            data["km"] = parse_int(data["km"], "KM atual", minimum=0,
+                                   field_key="km")
+            on_data(data)
+
+        return self.ask(title, [
             ("plate", "Placa", "text", None), ("brand", "Marca", "text", None),
             ("model", "Modelo", "text", None), ("year", "Ano", "text", None),
             ("color", "Cor", "text", None), ("km", "KM atual", "text", None),
         ], {"plate": initial.get("plate", ""), "brand": initial.get("brand", ""),
-            "model": initial.get("model", ""), "year": str(initial.get("year") or ""),
-            "color": initial.get("color", ""), "km": str(initial.get("km") or 0)})
-        if not data:
-            return None
-        data["year"] = parse_int(data["year"], "O ano", minimum=0) or None
-        data["km"] = parse_int(data["km"], "O KM", minimum=0)
-        return data
+            "model": initial.get("model", ""),
+            "year": str(initial.get("year") or ""),
+            "color": initial.get("color", ""),
+            "km": str(initial.get("km") or 0)}, on_submit=submit)
 
     def new_vehicle(self):
         client_id = selected_id(self.clients_tree)
@@ -2639,13 +2839,8 @@ class App:
             messagebox.showinfo("Veículos", "Selecione um cliente primeiro.",
                                 parent=self.root)
             return
-
-        def create():
-            data = self._vehicle_form("Novo veículo")
-            if data:
-                self.db.create_vehicle(client_id, **data)
-                self.refresh_all()
-        self.guard(create)
+        self._vehicle_form("Novo veículo", None, lambda data: (
+            self.db.create_vehicle(client_id, **data), self.refresh_all()))
 
     def edit_vehicle(self):
         vehicle_id = selected_id(self.vehicles_tree)
@@ -2653,13 +2848,8 @@ class App:
             return
         vehicle = next((v for v in self.db.list_vehicles()
                         if v["id"] == vehicle_id), None)
-
-        def edit():
-            data = self._vehicle_form("Editar veículo", vehicle)
-            if data:
-                self.db.update_vehicle(vehicle_id, **data)
-                self.refresh_all()
-        self.guard(edit)
+        self._vehicle_form("Editar veículo", vehicle, lambda data: (
+            self.db.update_vehicle(vehicle_id, **data), self.refresh_all()))
 
     def delete_vehicle(self):
         vehicle_id = selected_id(self.vehicles_tree)
@@ -2707,10 +2897,27 @@ class App:
                   None if parts else "Nenhuma peça encontrada. Clique em "
                                      "“Nova peça” para cadastrar.")
 
-    def _part_form(self, title, initial=None):
+    def _part_form(self, title, initial, on_values):
         initial = initial or {}
-        data = self.ask(title, [
-            ("name", "Nome da peça", "text", None), ("code", "Código", "text", None),
+
+        def submit(data):
+            if not data["name"]:
+                raise ValidationError(
+                    "Nome da peça: informe o nome, ex.: Filtro de óleo.",
+                    field="name")
+            on_values((
+                data["name"], data["code"],
+                parse_money(data["cost"], "Custo (R$)", field_key="cost"),
+                parse_money(data["sale"], "Preço de venda (R$)",
+                            field_key="sale"),
+                parse_int(data["stock"], "Estoque atual", minimum=0,
+                          field_key="stock"),
+                parse_int(data["min_stock"], "Estoque mínimo", minimum=0,
+                          field_key="min_stock")))
+
+        return self.ask(title, [
+            ("name", "Nome da peça", "text", None),
+            ("code", "Código", "text", None),
             ("cost", "Custo (R$)", "text", None),
             ("sale", "Preço de venda (R$)", "text", None),
             ("stock", "Estoque atual", "text", None),
@@ -2719,33 +2926,21 @@ class App:
             "cost": money_entry(initial.get("cost_cents", 0)),
             "sale": money_entry(initial.get("sale_cents", 0)),
             "stock": str(initial.get("stock", 0)),
-            "min_stock": str(initial.get("min_stock", 0))})
-        if not data:
-            return None
-        return (data["name"], data["code"], parse_money(data["cost"]),
-                parse_money(data["sale"]),
-                parse_int(data["stock"], "O estoque", minimum=0),
-                parse_int(data["min_stock"], "O estoque mínimo", minimum=0))
+            "min_stock": str(initial.get("min_stock", 0))},
+            on_submit=submit)
 
     def new_part(self):
-        def create():
-            values = self._part_form("Nova peça")
-            if values:
-                self.db.create_part(*values)
-                self.refresh_all()
-        self.guard(create)
+        self._part_form("Nova peça", None, lambda values: (
+            self.db.create_part(*values), self.refresh_all()))
 
     def edit_part(self):
         part_id = selected_id(self.parts_tree)
         if not part_id:
             return
-
-        def edit():
-            values = self._part_form("Editar peça", self.db.get_part(part_id))
-            if values:
-                self.db.update_part(part_id, *values)
-                self.refresh_all()
-        self.guard(edit)
+        self._part_form("Editar peça", self.db.get_part(part_id),
+                        lambda values: (
+                            self.db.update_part(part_id, *values),
+                            self.refresh_all()))
 
     def delete_part(self):
         part_id = selected_id(self.parts_tree)
@@ -2845,18 +3040,21 @@ class App:
             messagebox.showinfo("Financeiro", "Selecione uma conta a receber.",
                                 parent=self.root)
             return
-        data = self.ask("Registrar pagamento", [
-            ("method", "Forma de pagamento", "combo",
-             ["Pix", "Cartão de crédito", "Cartão de débito", "Dinheiro", "Boleto"]),
-            ("date", "Data do pagamento (dd/mm/aaaa)", "text", None),
-        ], {"method": "Pix", "date": format_date_br(date.today().isoformat())})
-        if not data:
-            return
-        self.guard(lambda: (
-            self.db.register_payment(receivable_id, data["method"], data["date"]),
-            self.refresh_all()))
 
-    # ---------- relatórios ----------
+        def submit(data):
+            self.db.register_payment(receivable_id, data["method"],
+                                     data["date"])
+            self.refresh_all()
+
+        self.ask("Registrar pagamento", [
+            ("method", "Forma de pagamento", "combo",
+             ["Pix", "Cartão de crédito", "Cartão de débito", "Dinheiro",
+              "Boleto"]),
+            ("date", "Data do pagamento (dd/mm/aaaa)", "text", None),
+        ], {"method": "Pix",
+            "date": format_date_br(date.today().isoformat())},
+            on_submit=submit)
+
     def _build_reports(self):
         frame = self.tabs["relatorios"]
         toolbar = tk.Frame(frame, bg=CONTENT_BG)
@@ -2865,13 +3063,15 @@ class App:
             side="left", pady=6)
         first, last = month_bounds(date.today().isoformat())
         self.report_start_var = tk.StringVar(value=format_date_br(first))
-        EntryField(toolbar, textvariable=self.report_start_var, width=13).pack(
-            side="left", padx=(8, 6))
+        self.report_start_field = EntryField(
+            toolbar, textvariable=self.report_start_var, width=13)
+        self.report_start_field.pack(side="left", padx=(8, 6))
         label(toolbar, "até", fg=TEXT_SECONDARY, bg=CONTENT_BG).pack(
             side="left", pady=6)
         self.report_end_var = tk.StringVar(value=format_date_br(last))
-        EntryField(toolbar, textvariable=self.report_end_var, width=13).pack(
-            side="left", padx=(6, 12))
+        self.report_end_field = EntryField(
+            toolbar, textvariable=self.report_end_var, width=13)
+        self.report_end_field.pack(side="left", padx=(6, 12))
         ttk.Button(toolbar, text="Atualizar prévia", style="Secondary.TButton",
                    command=self.refresh_reports).pack(side="left")
         ttk.Button(toolbar, text="Gerar relatório", style="Primary.TButton",
@@ -2919,12 +3119,15 @@ class App:
 
     def refresh_reports(self):
         def generate():
-            start = parse_date(self.report_start_var.get())
-            end = parse_date(self.report_end_var.get())
+            start = parse_date(self.report_start_var.get(), "Data inicial",
+                               field_key="start")
+            end = parse_date(self.report_end_var.get(), "Data final",
+                             field_key="end")
             if start > end:
                 raise ValidationError(
-                    "Período inválido: a data inicial é maior que a data "
-                    "final. Confira as datas e tente de novo.")
+                    "Período: a data inicial é maior que a data final. "
+                    "Lance as datas no formato dd/mm/aaaa, com a inicial "
+                    "antes da final.", field="start")
             report = self.db.reports(start, end)
             self.report_summary.config(
                 text=f"{format_brl(report['revenue_cents'])}"
@@ -2951,7 +3154,9 @@ class App:
             set_empty(self.report_clients,
                       None if report["top_clients"]
                       else "Nenhum cliente atendido no período.")
-        self.guard(generate)
+        self.guard(generate, widgets={
+            "start": self.report_start_field,
+            "end": self.report_end_field})
 
     def generate_report_dialog(self):
         """Diálogo de escolha: qual relatório, período e formato."""
@@ -3035,8 +3240,15 @@ class App:
                 preview = build_report(self.db, key, start_var.get(),
                                        end_var.get())
             except ValidationError as exc:
-                messagebox.showwarning("Verifique os dados", str(exc),
-                                       parent=dialog)
+                messagebox.showwarning(
+                    "Verifique os dados",
+                    f"{exc}\n\nCorrija o campo e clique em Gerar "
+                    "relatório de novo. Nada do que você escolheu foi "
+                    "perdido.", parent=dialog)
+                widget = {"start": start_field,
+                          "end": end_field}.get(exc.field)
+                if widget is not None:
+                    widget.focus_set()
                 return
             path = filedialog.asksaveasfilename(
                 parent=dialog, title="Salvar relatório",
@@ -3121,6 +3333,7 @@ class App:
         form.pack(fill="x", padx=16, pady=(2, 16))
         form.columnconfigure(1, weight=1)
         self.settings_vars = {}
+        self.settings_widgets = {}
         for row, (key, field_label) in enumerate([
                 ("workshop_name", "Nome da oficina"), ("workshop_phone", "Telefone"),
                 ("workshop_address", "Endereço"), ("workshop_document", "CNPJ")]):
@@ -3128,8 +3341,9 @@ class App:
                 row=row, column=0, sticky="e", padx=(0, 12), pady=5)
             var = tk.StringVar(value=settings.get(key, ""))
             self.settings_vars[key] = var
-            EntryField(form, textvariable=var, width=56).grid(
-                row=row, column=1, sticky="ew", pady=5)
+            widget = EntryField(form, textvariable=var, width=56)
+            widget.grid(row=row, column=1, sticky="ew", pady=5)
+            self.settings_widgets[key] = widget
         ttk.Button(form, text="Salvar dados da oficina", style="Primary.TButton",
                    command=self.save_settings).grid(row=4, column=1, sticky="w",
                                                     pady=(10, 0))
@@ -3160,6 +3374,28 @@ class App:
         self.license_activate_button.pack(side="left", padx=(8, 0))
         self.refresh_settings_license()
 
+        update_card = card(frame)
+        update_card.pack(fill="x", pady=(14, 0))
+        card_header(update_card, "Atualização do sistema",
+                    "aplique a atualização comprada sem desinstalar")
+        update_body = tk.Frame(update_card, bg=CARD_BG)
+        update_body.pack(fill="x", padx=16, pady=(2, 16))
+        self.update_version_label = label(
+            update_body, f"Versão atual: {__version__}", size=11, bold=True)
+        self.update_version_label.pack(anchor="w")
+        label(update_body,
+              "Quando comprar uma atualização, o vendedor envia um arquivo "
+              ".c4update (pelo WhatsApp ou acesso remoto). Clique em "
+              "\"Aplicar atualização...\", selecione o arquivo e pronto: "
+              "o sistema atualiza sem desinstalar e sem perder dados, "
+              "configurações nem a ativação. Antes de aplicar, ele faz "
+              "backup automático e guarda a versão anterior para reversão.",
+              size=9, fg=TEXT_SECONDARY, wraplength=920).pack(
+                  anchor="w", pady=(4, 12))
+        ttk.Button(update_body, text="Aplicar atualização...",
+                   style="Primary.TButton",
+                   command=self.apply_update_dialog).pack(anchor="w")
+
         backup_card = card(frame)
         backup_card.pack(fill="x", pady=(14, 0))
         card_header(backup_card, "Banco de dados e backup")
@@ -3184,9 +3420,10 @@ class App:
                    command=self.open_reset_dialog).pack(side="left")
         label(reset_row,
               "Apaga clientes, veículos, agenda, ordens, orçamentos, peças "
-              "e financeiro. Mantém os dados da oficina e a "
-              "licença/ativação" + ("; na demonstração, os exemplos voltam."
-                                    if self.demo else "."),
+              "e financeiro (e, se você marcar, também serviços e preços). "
+              "Mantém os dados da oficina e a licença/ativação"
+              + ("; na demonstração, os exemplos voltam."
+                 if self.demo else "."),
               size=9, fg=TEXT_SECONDARY, wraplength=760).pack(
                   side="left", padx=(12, 0))
 
@@ -3262,7 +3499,7 @@ class App:
             explanation = (
                 "Isto apaga TODOS os clientes, veículos, agendamentos, "
                 "ordens de serviço, orçamentos, peças e contas do "
-                "financeiro, e restaura o catálogo padrão de serviços.\n\n"
+                "financeiro.\n\n"
                 "Continuam salvos: os dados da oficina e a sua "
                 "licença/ativação (o prazo do teste também não muda).\n\n"
                 "Se quiser guardar o que existe hoje, faça um backup antes.")
@@ -3272,6 +3509,20 @@ class App:
                    style="Secondary.TButton",
                    command=lambda: self.make_backup(parent=dialog)).pack(
                        anchor="w")
+        delete_services_var = tk.BooleanVar(value=False)
+        if not self.demo:
+            tk.Checkbutton(
+                body,
+                text="Também excluir serviços e preços cadastrados "
+                     "(o catálogo fica vazio)",
+                variable=delete_services_var, bg=CARD_BG, fg=TEXT,
+                font=F(10), activebackground=CARD_BG,
+                selectcolor=CARD_BG, highlightthickness=0,
+                anchor="w", cursor="hand2", wraplength=520,
+                justify="left").pack(anchor="w", pady=(14, 0))
+            label(body,
+                  "Sem marcar: o catálogo padrão de serviços é restaurado.",
+                  size=9, fg=TEXT_MUTED).pack(anchor="w", padx=(24, 0))
         label(body, "Para confirmar, digite ZERAR abaixo:", size=10,
               bold=True).pack(anchor="w", pady=(16, 4))
         confirm_var = tk.StringVar()
@@ -3290,17 +3541,22 @@ class App:
             lambda *_a: confirm_button.configure(
                 state="normal" if confirm_var.get().strip().upper() == "ZERAR"
                 else "disabled"))
-        dialog.geometry("580x430")
+        dialog.geometry("580x500")
         center_window(dialog, self.root)
         dialog.confirm_var = confirm_var
         dialog.confirm_button = confirm_button
+        dialog.delete_services_var = delete_services_var
         self._reset_dialog = dialog
         dialog.grab_set()
         return dialog
 
     def _do_reset(self, dialog):
+        delete_services = bool(
+            getattr(dialog, "delete_services_var", None)
+            and dialog.delete_services_var.get()) and not self.demo
+
         def reset():
-            self.db.reset_data()
+            self.db.reset_data(delete_services=delete_services)
             if self.demo:
                 self.db.seed_demo()
             if self.license is not None:
@@ -3317,12 +3573,68 @@ class App:
         self.guard(reset)
 
     def save_settings(self):
-        values = {key: var.get().strip() for key, var in self.settings_vars.items()}
-        self.db.save_settings(values)
-        self.sidebar_workshop.config(
-            text=values.get("workshop_name") or "Minha oficina")
-        messagebox.showinfo("Configurações", "Dados da oficina salvos.",
-                            parent=self.root)
+        values = {key: var.get().strip()
+                  for key, var in self.settings_vars.items()}
+
+        def save():
+            if not values.get("workshop_name"):
+                raise ValidationError(
+                    "Nome da oficina: informe o nome da oficina, ex.: "
+                    "Oficina do Carlos. Ele aparece no menu e nos "
+                    "documentos.", field="workshop_name")
+            self.db.save_settings(values)
+            self.sidebar_workshop.config(text=values["workshop_name"])
+            messagebox.showinfo("Configurações", "Dados da oficina salvos.",
+                                parent=self.root)
+
+        self.guard(save, widgets=self.settings_widgets)
+
+    def apply_update_dialog(self):
+        """Aplica pacote .c4update assinado, sem desinstalar."""
+        path = filedialog.askopenfilename(
+            parent=self.root, title="Selecione o arquivo de atualização",
+            filetypes=[("Atualização do C4 Auto Center", "*.c4update"),
+                       ("Todos os arquivos", "*.*")])
+        if not path:
+            return
+        try:
+            manifest = inspect_package(path, __version__)
+        except ValidationError as exc:
+            messagebox.showwarning(
+                "Atualização não aplicada",
+                f"{exc}\n\nO sistema continua na versão {__version__}, "
+                "sem nenhuma alteração.", parent=self.root)
+            return
+        notes = (manifest.get("notes") or "").strip()
+        question = (
+            f"Atualizar o C4 Auto Center da versão {__version__} para a "
+            f"versão {manifest['version']}?\n\n"
+            + (f"Novidades: {notes}\n\n" if notes else "")
+            + "Seus dados, configurações e ativação são mantidos. "
+              "Um backup automático é feito antes de aplicar.")
+        if not messagebox.askyesno("Aplicar atualização", question,
+                                   parent=self.root):
+            return
+        progress_lines = []
+
+        def progress(text):
+            progress_lines.append(text)
+
+        try:
+            result = apply_update(path, self.install_dir,
+                                  db_path=self.db.path,
+                                  current_version=__version__,
+                                  progress=progress)
+        except ValidationError as exc:
+            messagebox.showerror("Atualização não aplicada", str(exc),
+                                 parent=self.root)
+            return
+        messagebox.showinfo(
+            "Atualização concluída",
+            f"O C4 Auto Center foi atualizado para a versão "
+            f"{result['version']}.\n\nFeche o sistema e abra de novo "
+            "pelo ícone para usar a versão nova. Seus dados e a ativação "
+            "foram mantidos.", parent=self.root)
 
     def make_backup(self, parent=None):
         parent = parent or self.root

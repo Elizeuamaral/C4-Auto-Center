@@ -1,15 +1,32 @@
-C4 AUTO CENTER v0.4.1 - COMO ABRIR, TESTAR E ATIVAR NO WINDOWS
+C4 AUTO CENTER v0.5.0 - INSTALAR, ABRIR, TESTAR E ATIVAR NO WINDOWS
 ================================================================
 
+INSTALACAO (recomendado): de duplo clique em
+"C4-Auto-Center-Instalador-v0.5.0.exe". Ele instala o sistema, cria o
+icone "C4 Auto Center" na AREA DE TRABALHO e no menu Iniciar e ja traz
+tudo que o sistema precisa - voce nao precisa instalar mais nada.
+Nao pede senha de administrador.
+- Se o Windows mostrar "O Windows protegeu o computador" ou editor
+  desconhecido, clique em "Mais informacoes" e depois em
+  "Executar assim mesmo". Isso acontece porque o instalador ainda nao
+  tem assinatura digital. Nao desative a protecao do Windows.
+- Depois de instalado, abra pelo icone da area de trabalho. Na
+  primeira abertura comeca o TESTE GRATUITO DE 7 DIAS, com aviso dos
+  dias restantes no menu lateral. Cadastre sua oficina e use
+  normalmente: tudo fica salvo.
+- Para conhecer com dados ficticios, use o atalho de demonstracao no
+  menu Iniciar (banco separado, nao mistura com o sistema real).
+- Instalar uma versao nova por cima mantem seus dados e a ativacao.
+  Para desinstalar: Configuracoes do Windows > Aplicativos >
+  C4 Auto Center (ele pergunta antes se tambem apaga os dados).
+
+ALTERNATIVA SEM INSTALAR (zip):
 1. Descompacte o zip (botao direito no arquivo > Extrair tudo).
    Nao abra os arquivos de dentro do zip, sem extrair.
 2. Para conhecer o sistema com dados ficticios, clique duas vezes em
    "1 - TESTAR com dados de exemplo.bat". A demonstracao usa um banco
    separado, sempre abre e nao mistura nada com o sistema real.
 3. Para usar de verdade, clique em "2 - ABRIR C4 Auto Center.bat".
-   Na primeira abertura comeca o TESTE GRATUITO DE 7 DIAS, com aviso
-   dos dias restantes no menu lateral. Cadastre sua oficina e use
-   normalmente: tudo fica salvo.
 
 COMO ATIVAR (antes ou depois do teste):
 - No menu lateral, clique em "Ativar agora" (ou va em Configuracoes >
@@ -25,7 +42,18 @@ COMO ATIVAR (antes ou depois do teste):
   o codigo, sem apagar nada: ao ativar, seus dados voltam.
 - Se preferir comecar com a base limpa depois de ativar, use
   Configuracoes > "Comecar do zero..." (ele oferece backup antes e
-  pede para digitar ZERAR para confirmar). A licenca continua ativa.
+  pede para digitar ZERAR para confirmar). Marcando "Tambem excluir
+  servicos e precos cadastrados", o catalogo fica vazio; sem marcar,
+  o catalogo padrao e restaurado. A licenca continua ativa.
+
+ATUALIZACAO COMPRADA (sem desinstalar):
+- O vendedor envia um arquivo de atualizacao (.c4update) pelo
+  WhatsApp ou aplica remotamente com voce.
+- No sistema, va em Configuracoes > "Atualizacao do sistema" >
+  "Aplicar atualizacao..." e selecione o arquivo recebido.
+- O sistema confere o arquivo, faz backup automatico e atualiza sem
+  perder dados, configuracoes nem a ativacao. No fim, feche e abra
+  de novo pelo icone.
 
 SE O WINDOWS BLOQUEAR O ARQUIVO (.bat):
 O Controle de Aplicativo Inteligente bloqueia arquivos desse tipo
@@ -53,6 +81,18 @@ gerenciador "py", sem nenhum Python dentro dele - e o erro
 
 Se aparecer qualquer outra mensagem de erro, tire um print da
 janela e envie para o vendedor.
+
+NOVIDADES DA v0.5.0:
+- Instalador de verdade, com icone na area de trabalho e no menu
+  Iniciar; nao precisa instalar Python na mao.
+- Atualizacao por arquivo assinado (.c4update) em Configuracoes,
+  sem desinstalar e sem perder dados nem ativacao.
+- Erro em campo nao fecha mais a tela nem perde o que foi digitado:
+  o aviso explica o campo e o formato certo, voce aperta OK, corrige
+  no mesmo formulario e salva.
+- Novo agendamento abre sem nada preenchido (a duracao preenche ao
+  selecionar o servico).
+- "Comecar do zero" pode excluir tambem servicos e precos.
 
 NOVIDADES DA v0.4.1:
 - No novo agendamento (e na nova OS e no novo orcamento), o campo

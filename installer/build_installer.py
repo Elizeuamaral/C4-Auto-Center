@@ -1,0 +1,164 @@
+"""Gera o instalador Windows do C4 Auto Center (NSIS) neste Linux.
+
+Baixa as ferramentas oficiais com conferência de SHA-256 (NSIS dos
+repositórios do Ubuntu; runtime Python da árvore completa oficial do
+python.org, que traz Tkinter/Tcl/Tk e sqlite3), poda o runtime, monta a
+pasta de staging com o programa e compila
+``C4-Auto-Center-Instalador-v<versão>.exe`` a partir de
+``installer/C4AutoCenter.nsi``.
+
+O runtime vai privado dentro da pasta do programa (``runtime\\``): o
+cliente não instala Python na mão, nada entra no registro/PATH e não
+conflita com um Python que ele já tenha. O instalador ainda NÃO é
+assinado digitalmente (certificado pendente de decisão do vendedor).
+
+Uso:  python3 installer/build_installer.py [--saida PASTA]
+Requer: ar, tar com zstd (para extrair os .deb do NSIS sem sudo).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CACHE = Path(os.environ.get("C4_INSTALLER_CACHE",
+                            Path.home() / ".cache" / "c4-installer-tools"))
+
+# Ferramentas oficiais fixadas (versão + SHA-256 conferidos na origem).
+NSIS_DEBS = [
+    ("https://archive.ubuntu.com/ubuntu/pool/universe/n/nsis/"
+     "nsis_3.09-4ubuntu1_amd64.deb",
+     "9e061bef1a8b611aeb2ea76d9a3bd7722b960ca1a9dff8e38d2ab51e5a8f5e5b"),
+    ("https://archive.ubuntu.com/ubuntu/pool/universe/n/nsis/"
+     "nsis-common_3.09-4ubuntu1_all.deb",
+     "49471b9debdee4751ebb4caf6b705cc4c678eebfaecefbe56362258893f85859"),
+]
+# Árvore completa oficial do Python (o "embeddable" não traz Tkinter).
+PYTHON_ZIP = (
+    "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.zip",
+    "8649692de846c56a7189d6dae5c322ab20deb1b5908b6f39426b62a36f39415d",
+)
+# Fora do runtime: documentação, headers, testes, IDLE, pip e demos.
+PRUNE_DIRS = {"Doc", "include", "libs", "Lib/test", "Lib/idlelib",
+              "Lib/ensurepip", "Lib/site-packages", "tcl/nmake"}
+PRUNE_SUFFIXES = {".lib"}
+
+APP_FILES = ["main.py", "README.md", "LEIA-ME-TESTE.txt",
+             "1 - TESTAR com dados de exemplo.bat",
+             "2 - ABRIR C4 Auto Center.bat"]
+APP_DIRS = ["c4_auto_center", "assets"]
+# Nunca podem ir no instalador do cliente.
+FORBIDDEN = ("chave-privada", "gerador", "licenca.json",
+             "registro-ativacoes")
+
+
+def download(url: str, sha256: str) -> Path:
+    CACHE.mkdir(parents=True, exist_ok=True)
+    dest = CACHE / url.rsplit("/", 1)[-1]
+    if not dest.exists() or hashlib.sha256(dest.read_bytes()).hexdigest() != sha256:
+        print(f"Baixando {url}")
+        with urllib.request.urlopen(url) as resp, open(dest, "wb") as out:
+            shutil.copyfileobj(resp, out)
+    got = hashlib.sha256(dest.read_bytes()).hexdigest()
+    if got != sha256:
+        raise SystemExit(f"SHA-256 não confere para {dest.name}:\n"
+                         f"  esperado {sha256}\n  obtido   {got}")
+    print(f"OK {dest.name} (sha256 conferido)")
+    return dest
+
+
+def ensure_nsis() -> tuple[Path, Path]:
+    """Extrai os .deb do NSIS sem sudo; devolve (makensis, NSISDIR)."""
+    root = CACHE / "nsis-root"
+    makensis = root / "usr/bin/makensis"
+    if not makensis.exists():
+        for url, sha in NSIS_DEBS:
+            deb = download(url, sha)
+            work = CACHE / f"deb-{deb.stem}"
+            if work.exists():
+                shutil.rmtree(work)
+            work.mkdir(parents=True)
+            subprocess.run(["ar", "x", str(deb)], cwd=work, check=True)
+            data = next(work.glob("data.tar.*"))
+            root.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["tar", "-xf", str(data), "-C", str(root)],
+                           check=True)
+    return makensis, root / "usr/share/nsis"
+
+
+def build_runtime(dest: Path) -> None:
+    url, sha = PYTHON_ZIP
+    archive = download(url, sha)
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    with zipfile.ZipFile(archive) as zf:
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            if name.endswith("/") or Path(name).suffix in PRUNE_SUFFIXES:
+                continue
+            if any(name == d or name.startswith(d + "/")
+                   for d in PRUNE_DIRS):
+                continue
+            target = dest / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(zf.read(info))
+    required = ["pythonw.exe", "DLLs/_tkinter.pyd", "DLLs/tcl86t.dll",
+                "DLLs/tk86t.dll", "DLLs/_sqlite3.pyd",
+                "Lib/tkinter/__init__.py", "LICENSE.txt"]
+    missing = [r for r in required if not (dest / r).exists()]
+    if missing:
+        raise SystemExit(f"Runtime incompleto, faltando: {missing}")
+    count = sum(1 for p in dest.rglob("*") if p.is_file())
+    print(f"Runtime podado: {count} arquivos (Tkinter/sqlite3 presentes)")
+
+
+def build_staging(staging: Path) -> None:
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    for name in APP_FILES:
+        shutil.copy2(ROOT / name, staging / name)
+    for name in APP_DIRS:
+        shutil.copytree(
+            ROOT / name, staging / name,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    build_runtime(staging / "runtime")
+    for path in staging.rglob("*"):
+        if any(bad in path.name.lower() for bad in FORBIDDEN):
+            raise SystemExit(f"Arquivo proibido no staging: {path}")
+
+
+def main() -> int:
+    sys.path.insert(0, str(ROOT))
+    from c4_auto_center import __version__
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--saida", default=str(ROOT.parent),
+                        help="pasta onde gravar o instalador")
+    args = parser.parse_args()
+    makensis, nsisdir = ensure_nsis()
+    staging = CACHE / "staging"
+    build_staging(staging)
+    outfile = (Path(args.saida).resolve()
+               / f"C4-Auto-Center-Instalador-v{__version__}.exe")
+    env = dict(os.environ, NSISDIR=str(nsisdir))
+    subprocess.run(
+        [str(makensis), "-V3", f"-DVERSION={__version__}",
+         f"-DSTAGING={staging}", f"-DOUTFILE={outfile}",
+         str(ROOT / "installer/C4AutoCenter.nsi")],
+        check=True, env=env)
+    size = outfile.stat().st_size
+    magic = outfile.read_bytes()[:2]
+    print(f"Instalador: {outfile} ({size:,} bytes, magic {magic!r})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

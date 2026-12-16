@@ -6,7 +6,7 @@ uso apenas em computador. Funciona 100% offline, sem mensalidade de servidor.
 - **Linguagem:** Python 3 (somente biblioteca padrão — sem `pip install`)
 - **Interface:** Tkinter
 - **Banco de dados:** SQLite local, criado automaticamente na primeira execução
-- **Versão:** 0.4.1 (veículo filtrado pelo cliente na agenda/OS/orçamento e campo "Problema relatado")
+- **Versão:** 0.5.0 (instalador Windows com ícone, atualização assinada sem desinstalar e formulários que não perdem dados em erro)
 
 ## Como rodar
 
@@ -14,9 +14,28 @@ Pré-requisito: Python 3.10 ou superior instalado
 (https://www.python.org/downloads/ — no Windows, marque
 "Add python.exe to PATH" durante a instalação).
 
-### Windows
+### Windows (instalador — recomendado)
 
-1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.4.1-Windows.zip`
+1. Baixe `C4-Auto-Center-Instalador-v0.5.0.exe` e dê duplo clique.
+2. O instalador **não pede senha de administrador**: instala em
+   `%LOCALAPPDATA%\Programs\C4AutoCenter`, cria o ícone **"C4 Auto
+   Center" na área de trabalho** e no menu Iniciar (com o ícone da marca),
+   registra o desinstalador no Windows e já traz o Python necessário —
+   o cliente não precisa instalar nada na mão. O atalho abre o sistema
+   sem janela preta de console.
+3. Instalar por cima de uma versão anterior **preserva dados e ativação**
+   (eles ficam em `%APPDATA%\C4AutoCenter`, fora da pasta do programa).
+   Ao desinstalar, ele pergunta antes se também deve apagar os dados.
+
+> **Aviso do Windows:** o instalador ainda **não é assinado**
+> digitalmente (certificado pendente de decisão do vendedor), então o
+> Windows pode mostrar "O Windows protegeu o computador" / editor
+> desconhecido. Para continuar: clique em **Mais informações** →
+> **Executar assim mesmo**. Não desative a proteção do Windows para isso.
+
+### Windows (zip — alternativa)
+
+1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.5.0-Windows.zip`
    (ou clone este repositório). Não abra os arquivos de dentro do zip,
    sem extrair.
 2. Dê duplo clique em **"2 - ABRIR C4 Auto Center.bat"** para o uso normal,
@@ -104,7 +123,9 @@ o código, **sem apagar nada**: ao ativar, os dados do teste voltam. Se
 preferir começar com a base limpa, use **Configurações → Começar do
 zero...** (pede confirmação digitando ZERAR e oferece backup antes; apaga
 os cadastros e movimentos, mantém dados da oficina e a licença/ativação,
-sem reiniciar o prazo do teste).
+sem reiniciar o prazo do teste). Marcando **"Também excluir serviços e
+preços cadastrados"**, o catálogo fica vazio e não volta sozinho ao
+reabrir; sem marcar, o catálogo padrão é restaurado.
 
 Quem atualiza de uma versão anterior começa o teste de 7 dias na primeira
 abertura da v0.4.0, com aviso na tela — ninguém fica trancado de surpresa.
@@ -117,7 +138,7 @@ ou ativar. Como todo sistema offline, a trava detém o uso casual; ela não
 fora do computador (pendrive ou nuvem). "Restaurar backup..." substitui os
 dados atuais pelos do arquivo escolhido.
 
-## Funcionalidades (v0.4.1)
+## Funcionalidades (v0.5.0)
 
 1. **Painel do dia** — agendamentos de hoje, veículos na oficina (OS abertas),
    orçamentos aguardando aprovação, faturamento recebido no mês e alerta de
@@ -169,10 +190,22 @@ dados atuais pelos do arquivo escolhido.
    agendamentos do período. Período sem registros gera documento informando
    que não há registros.
 10. **Configurações** — dados da oficina, **licença e ativação** (status do
-    teste/ativado e código da instalação), backup e restauração do SQLite e
-    **começar do zero** com confirmação e oferta de backup.
-11. **Busca global** por cliente, placa ou número da OS.
-12. **Exportar/imprimir** OS e orçamento como arquivo HTML local (abre no
+    teste/ativado e código da instalação), **atualização do sistema** por
+    pacote assinado `.c4update` (sem desinstalar, preservando dados e
+    ativação, com backup automático e reversão em caso de falha), backup
+    e restauração do SQLite e **começar do zero** com confirmação, oferta
+    de backup e opção de excluir também serviços e preços.
+11. **Formulários que não perdem dados** — em todos os cadastros
+    (agendamento, cliente, veículo, serviço, peça, OS, orçamento,
+    pagamento, relatórios, configurações e ativação), um erro de campo
+    mostra aviso dizendo o campo, o problema e o que pode ser lançado
+    (ex.: data `dd/mm/aaaa`, hora `HH:MM`, valor em reais, duração em
+    minutos); ao apertar OK, o usuário volta ao **mesmo formulário, com
+    tudo digitado**, focando o campo para corrigir. O **novo agendamento
+    abre sem nada preenchido** (a duração preenche ao selecionar o
+    serviço).
+12. **Busca global** por cliente, placa ou número da OS.
+13. **Exportar/imprimir** OS e orçamento como arquivo HTML local (abre no
     navegador e imprime com Ctrl+P).
 
 Valores em reais (R$) e datas no padrão brasileiro em toda a interface.
@@ -191,11 +224,20 @@ c4_auto_center/
     pdf.py                  # escritor de PDF A4 (só biblioteca padrão)
     reports.py              # relatórios geráveis (PDF/CSV)
     license.py              # teste de 7 dias e ativação (só chave pública)
+    updater.py              # atualização por pacote assinado (.c4update)
     utils.py                # moeda BRL, datas, placas, validações
+assets/
+    c4-auto-center.ico      # ícone da marca (atalhos/instalador)
+    c4-auto-center.png      # ícone da janela do sistema
+installer/
+    C4AutoCenter.nsi        # script do instalador Windows (NSIS)
+    build_installer.py      # gera o instalador (baixa NSIS/Python oficiais)
+    make_icon.py            # gera o ícone da marca
 tests/
     test_core.py            # testes automatizados (unittest)
     test_pdf_reports.py     # testes do PDF do orçamento e dos relatórios
     test_license.py         # testes da trava de venda e da ativação
+    test_v050.py            # validação, zerar serviços e atualização
 ```
 
 ## Testes
@@ -213,21 +255,33 @@ página), os sete relatórios (totais, período vazio, PDF e CSV) e a trava
 de venda (início/dias restantes/vencimento do teste, ativação válida e
 recusa de código de outra instalação ou adulterado, relógio voltado para
 trás, apagar o banco não reinicia o teste, começar do zero mantendo a
-licença e demonstração isolada do banco real).
+licença e demonstração isolada do banco real) e a v0.5.0 (mensagens de
+validação com campo e exemplo, Começar do zero excluindo ou restaurando
+serviços e preços com catálogo vazio persistente, e atualização assinada:
+aplicação preservando banco/licença, recusa de pacote adulterado, de
+outro assinante ou de versão igual/menor, e reversão em falha).
 
-## Gerar um executável .exe (opcional, para vender)
+## Instalador Windows e atualização vendida
 
-Com o PyInstaller instalado na máquina de desenvolvimento (não é necessário
-para quem só usa o sistema):
+O instalador é gerado com NSIS a partir de `installer/C4AutoCenter.nsi`
+(script versionado; o binário `.exe` é entregue como arquivo, fora do
+repositório). `installer/build_installer.py` baixa as ferramentas oficiais
+(NSIS e Python do python.org, com conferência de hash), monta a pasta do
+programa com o runtime e compila
+`C4-Auto-Center-Instalador-v0.5.0.exe`. O instalador ainda **não é
+assinado** — o Windows pode avisar sobre editor desconhecido
+("Mais informações" → "Executar assim mesmo") até o vendedor decidir o
+certificado (OV) ou a Microsoft Store.
 
-```bat
-pip install pyinstaller
-pyinstaller --onefile --windowed --name C4AutoCenter main.py
-```
-
-O executável sai em `dist\C4AutoCenter.exe` e pode ser entregue ao cliente
-sem exigir Python instalado. O banco continua sendo criado na pasta de dados
-do usuário, como descrito acima.
+**Atualização sem desinstalar:** o vendedor gera um pacote `.c4update`
+assinado com a mesma chave da ativação (ferramenta no gerador dele, fora
+deste repositório) e envia ao cliente pelo WhatsApp ou acesso remoto. O
+cliente aplica em **Configurações → Atualização do sistema → Aplicar
+atualização...**: o sistema confere a assinatura e a versão, faz backup
+automático do banco, guarda a versão anterior para reversão, substitui só
+os arquivos do programa e pede para fechar e reabrir — dados,
+configurações e ativação são preservados. Pacote adulterado, de outro
+assinante ou de versão igual/menor é recusado sem tocar na instalação.
 
 ## Etapas do projeto
 
@@ -254,9 +308,39 @@ A v0.4.0 adicionou a trava de venda (teste de 7 dias + código de ativação
 único por instalação), a demonstração em banco separado e o botão
 "Começar do zero". A v0.4.1 filtrou o veículo pelo cliente selecionado
 (agenda, OS e orçamento) e renomeou o campo de observações do agendamento
-para "Problema relatado".
+para "Problema relatado". A v0.5.0 trouxe o instalador Windows com ícone
+na área de trabalho, a atualização por pacote assinado sem desinstalar,
+formulários que não fecham nem perdem dados em erro de campo, novo
+agendamento abrindo vazio e a opção de excluir também serviços e preços
+no Começar do zero.
 
 ## Changelog
+
+### v0.5.0 — Instalador, atualização assinada e formulários sem perda
+- **Instalador Windows de verdade** (`C4-Auto-Center-Instalador-v0.5.0.exe`,
+  NSIS): instala por usuário sem administrador em
+  `%LOCALAPPDATA%\Programs\C4AutoCenter`, cria ícone **"C4 Auto Center"
+  na área de trabalho** e no menu Iniciar com o ícone da marca, registra
+  desinstalador (pergunta antes de apagar os dados), preserva
+  dados/ativação ao instalar por cima e traz o Python necessário — o
+  cliente não instala nada na mão e o atalho abre sem janela preta.
+  Ainda **sem assinatura digital**: o Windows pode avisar sobre editor
+  desconhecido ("Mais informações" → "Executar assim mesmo")
+- **Atualização sem desinstalar**: Configurações → "Atualização do
+  sistema" mostra a versão atual e o botão **"Aplicar atualização..."**
+  recebe o arquivo `.c4update` assinado enviado pelo vendedor
+  (WhatsApp/acesso remoto); confere assinatura/versão, faz backup do
+  banco, guarda a versão anterior, substitui só o programa e reverte em
+  caso de falha — dados e ativação preservados
+- **Erro de campo não fecha a tela nem perde dados**: todos os
+  formulários mostram aviso com o campo, o problema e o que pode ser
+  lançado (formato/exemplo); OK volta ao mesmo formulário com tudo
+  digitado, focando o campo
+- **Começar do zero** ganhou a opção **"Também excluir serviços e preços
+  cadastrados"**: marcada, o catálogo fica vazio e não volta ao reabrir;
+  desmarcada, restaura o catálogo padrão
+- **Novo agendamento abre sem nada preenchido**; a duração continua
+  preenchendo ao selecionar o serviço
 
 ### v0.4.1 — Veículo do cliente selecionado e "Problema relatado"
 - Novo agendamento, nova ordem de serviço e novo orçamento: o campo
@@ -352,4 +436,6 @@ para "Problema relatado".
 - [x] Trava de venda (teste de 7 dias + ativação) — v0.4.0
 - [x] Veículo filtrado pelo cliente e "Problema relatado" — v0.4.1
 - [ ] Validação do novo layout no computador do Elizeu (Windows)
-- [ ] Empacotamento .exe para venda
+- [x] Instalador Windows com ícone na área de trabalho — v0.5.0 (sem assinatura digital ainda)
+- [x] Atualização por pacote assinado sem desinstalar — v0.5.0
+- [ ] Assinatura do instalador (certificado OV ou Microsoft Store)

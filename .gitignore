@@ -26,3 +26,8 @@ licenca.json
 *chave*privada*
 *gerador*ativacao*
 registro-ativacoes.json
+
+# Instalador/atualizacao (binarios entregues como arquivo, fora do repo)
+*.exe
+*.c4update
+installer/staging/
