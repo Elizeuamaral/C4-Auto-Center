@@ -1,7 +1,7 @@
 """Interface desktop (Tkinter) do C4 Auto Center — somente biblioteca padrão.
 
-v0.3.0: orçamento em PDF para entregar ao cliente e botão
-"Gerar relatório" com escolha do tipo de relatório (PDF ou CSV).
+v0.4.0: trava de venda (teste de 7 dias + código de ativação por
+instalação), demonstração em banco separado e "começar do zero".
 """
 from __future__ import annotations
 
@@ -107,7 +107,7 @@ PAGE_SUBTITLES = {
     "pecas": "Controle de peças, custos, preços de venda e estoque mínimo",
     "financeiro": "Contas a receber geradas na entrega das ordens de serviço",
     "relatorios": "Prévia do período e geração de relatórios em PDF ou planilha (CSV)",
-    "config": "Dados da oficina, backup e restauração do banco de dados",
+    "config": "Dados da oficina, licença e ativação, backup e começar do zero",
 }
 
 FONT = "TkDefaultFont"  # substituído em setup_theme() pela melhor fonte disponível
@@ -231,6 +231,10 @@ def setup_theme(root):
 # ---------------------------------------------------------------------------
 # Componentes reutilizáveis
 # ---------------------------------------------------------------------------
+def _days_text(days) -> str:
+    return f"{days} dia restante" if days == 1 else f"{days} dias restantes"
+
+
 def money_entry(cents) -> str:
     return f"{(cents or 0) / 100:.2f}".replace(".", ",")
 
@@ -591,11 +595,16 @@ NAV_ICONS = {
 
 
 class App:
-    def __init__(self, db):
+    def __init__(self, db, license_manager=None, demo=False):
         self.db = db
+        self.license = license_manager
+        self.demo = demo
         self.root = tk.Tk()
         setup_theme(self.root)
-        self.root.title(f"C4 Auto Center v{__version__}")
+        title = f"C4 Auto Center v{__version__}"
+        if demo:
+            title += " — Demonstração (dados fictícios)"
+        self.root.title(title)
         self.root.configure(bg=CONTENT_BG)
         width = min(1280, self.root.winfo_screenwidth() - 40)
         height = min(800, self.root.winfo_screenheight() - 60)
@@ -609,7 +618,16 @@ class App:
         self._drag_os_id = None
         self._drag_card = None
         self.current_page = "painel"
+        self.lock_frame = None
 
+        if self.license is not None and self.license.locked:
+            self._build_lock_screen()
+        else:
+            self._build_main()
+            if self.license is not None and self.license.first_run:
+                self.root.after(400, self._show_trial_welcome)
+
+    def _build_main(self):
         self.root.columnconfigure(1, weight=1)
         self.root.rowconfigure(0, weight=1)
         self._build_sidebar()
@@ -689,6 +707,9 @@ class App:
 
         footer = tk.Frame(sidebar, bg=SIDEBAR_BG)
         footer.grid(row=3, column=0, sticky="ew", padx=22, pady=(12, 18))
+        self.license_box = tk.Frame(footer, bg=SIDEBAR_BG)
+        self.license_box.pack(fill="x", pady=(0, 12))
+        self.refresh_license_box()
         tk.Frame(footer, bg="#24344A", height=1).pack(fill="x", pady=(0, 12))
         settings = self.db.get_settings()
         self.sidebar_workshop = label(
@@ -720,6 +741,235 @@ class App:
         if key == self.current_page:
             return
         self._nav_paint(key, "hover" if entering else "idle")
+
+    # ---------- licença: teste de 7 dias e ativação ----------
+    def refresh_license_box(self):
+        """Aviso permanente no menu lateral: demonstração, teste ou ativado."""
+        if not hasattr(self, "license_box"):
+            return
+        for child in self.license_box.winfo_children():
+            child.destroy()
+        if self.demo:
+            box = tk.Frame(self.license_box, bg="#7C3A06")
+            box.pack(fill="x")
+            label(box, "DEMONSTRAÇÃO", size=10, bold=True, fg="#FFFFFF",
+                  bg="#7C3A06").pack(anchor="w", padx=10, pady=(7, 0))
+            label(box, "Dados fictícios, separados do sistema real.",
+                  size=8, fg="#FDE3CC", bg="#7C3A06",
+                  wraplength=168).pack(anchor="w", padx=10, pady=(1, 8))
+            return
+        if self.license is None:
+            return
+        status = self.license.status()
+        if status["state"] == "ativado":
+            label(self.license_box,
+                  f"✓ Ativado para {status['workshop']}", size=9, bold=True,
+                  fg="#7EE2A8", bg=SIDEBAR_BG, wraplength=186).pack(anchor="w")
+            return
+        days = status["days_remaining"]
+        box = tk.Frame(self.license_box, bg="#24344A")
+        box.pack(fill="x")
+        label(box, "Período de teste", size=9, bold=True, fg="#F5B27D",
+              bg="#24344A").pack(anchor="w", padx=10, pady=(8, 0))
+        label(box, _days_text(days), size=11, bold=True,
+              fg="#FFFFFF", bg="#24344A").pack(anchor="w", padx=10)
+        small_button(box, "Ativar agora", self.open_activation_dialog,
+                     primary=True).pack(anchor="w", padx=10, pady=(6, 9))
+
+    def _show_trial_welcome(self):
+        status = self.license.status()
+        messagebox.showinfo(
+            "Período de teste de 7 dias",
+            "Bem-vindo ao C4 Auto Center!\n\n"
+            f"Seu teste gratuito de 7 dias começou hoje e vai até "
+            f"{format_date_br(status['expires_at'].date().isoformat())}. "
+            "Use o sistema normalmente e cadastre sua oficina.\n\n"
+            "Se você já comprou, clique em \"Ativar agora\" no menu lateral "
+            "e insira o código de ativação: o sistema nunca trava e tudo "
+            "que você cadastrar continua salvo.\n\n"
+            f"Código desta instalação: {status['install_code']}\n"
+            "(envie este código ao vendedor para receber o código de "
+            "ativação)", parent=self.root)
+
+    def _copy_to_clipboard(self, text, parent=None):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        messagebox.showinfo("Copiado", f"Copiado:\n{text}",
+                            parent=parent or self.root)
+
+    def _install_code_row(self, parent, bg=CARD_BG):
+        row = tk.Frame(parent, bg=bg)
+        row.pack(fill="x")
+        code_box = tk.Frame(row, bg="#F1F5F9", highlightthickness=1,
+                            highlightbackground=BORDER,
+                            highlightcolor=BORDER)
+        code_box.pack(side="left", fill="x", expand=True)
+        label(code_box, self.license.install_code, size=14, bold=True,
+              fg=TEXT, bg="#F1F5F9").pack(padx=14, pady=8)
+        ttk.Button(row, text="Copiar código", style="Secondary.TButton",
+                   command=lambda: self._copy_to_clipboard(
+                       self.license.install_code,
+                       parent=parent.winfo_toplevel())).pack(
+                           side="left", padx=(10, 0))
+        return row
+
+    def _activation_form(self, parent, on_success, bg=CARD_BG):
+        """Campo do código + botão Ativar. Devolve (texto, função_ativar)."""
+        label(parent, "Código de ativação recebido do vendedor:",
+              size=10, bold=True, bg=bg).pack(anchor="w", pady=(14, 4))
+        code_text = tk.Text(parent, height=4, font=F(10), wrap="word",
+                            bg="#FFFFFF", fg=TEXT, relief="solid", bd=1,
+                            highlightthickness=1,
+                            highlightbackground=BORDER_STRONG,
+                            highlightcolor=ACCENT)
+        code_text.pack(fill="x")
+        error_label = label(parent, "", size=9, fg="#B42318", bg=bg,
+                            wraplength=540)
+        error_label.pack(anchor="w", pady=(6, 0))
+
+        def activate():
+            code = code_text.get("1.0", "end").strip()
+            try:
+                workshop = self.license.activate(code)
+            except ValidationError as exc:
+                error_label.configure(text=str(exc))
+                return False
+            on_success(workshop)
+            return True
+
+        return code_text, activate
+
+    def open_activation_dialog(self):
+        if self.license is None:
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Ativar o C4 Auto Center")
+        dialog.configure(bg=CARD_BG)
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        body = tk.Frame(dialog, bg=CARD_BG)
+        body.pack(fill="both", expand=True, padx=24, pady=20)
+        label(body, "Ativar o C4 Auto Center", size=15, bold=True).pack(
+            anchor="w")
+        label(body, "1. Envie o código desta instalação ao vendedor.\n"
+                    "2. Ele devolve um código de ativação só para esta "
+                    "instalação.\n"
+                    "3. Cole o código abaixo e clique em Ativar. "
+                    "A ativação é permanente e seus dados continuam salvos.",
+              size=10, fg=TEXT_SECONDARY, wraplength=540).pack(
+                  anchor="w", pady=(6, 14))
+        label(body, "Código desta instalação:", size=10, bold=True).pack(
+            anchor="w", pady=(0, 4))
+        self._install_code_row(body)
+
+        def on_success(workshop):
+            dialog.destroy()
+            self.refresh_license_box()
+            self.refresh_settings_license()
+            messagebox.showinfo(
+                "Sistema ativado",
+                f"Ativação concluída para {workshop}.\n\n"
+                "O sistema está liberado permanentemente neste computador "
+                "e todos os dados cadastrados foram mantidos.",
+                parent=self.root)
+
+        code_text, activate = self._activation_form(body, on_success)
+        buttons = tk.Frame(body, bg=CARD_BG)
+        buttons.pack(fill="x", pady=(14, 0))
+        ttk.Button(buttons, text="Cancelar", style="Secondary.TButton",
+                   command=dialog.destroy).pack(side="right")
+        ttk.Button(buttons, text="Ativar", style="Primary.TButton",
+                   command=activate).pack(side="right", padx=(0, 8))
+        dialog.geometry("600x520")
+        center_window(dialog, self.root)
+        dialog.code_text = code_text
+        dialog.activate = activate
+        self._activation_dialog = dialog
+        dialog.grab_set()
+        code_text.focus_set()
+        return dialog
+
+    def _build_lock_screen(self):
+        """Tela de trava: sem acesso às telas/dados até ativar."""
+        status = self.license.status()
+        frame = tk.Frame(self.root, bg=SIDEBAR_BG)
+        frame.pack(fill="both", expand=True)
+        self.lock_frame = frame
+        card_box = card(frame)
+        card_box.place(relx=0.5, rely=0.5, anchor="center", width=640)
+        body = tk.Frame(card_box, bg=CARD_BG)
+        body.pack(fill="both", expand=True, padx=32, pady=28)
+
+        brand = tk.Frame(body, bg=CARD_BG)
+        brand.pack(anchor="w")
+        logo = tk.Canvas(brand, width=46, height=46, bg=CARD_BG,
+                         highlightthickness=0)
+        logo.pack(side="left")
+        round_rectangle(logo, 1, 1, 45, 45, 11, fill=ACCENT, outline="")
+        logo.create_text(23, 24, text="C4", fill="#FFFFFF",
+                         font=F(16, bold=True))
+        brand_text = tk.Frame(brand, bg=CARD_BG)
+        brand_text.pack(side="left", padx=(12, 0))
+        label(brand_text, "C4 Auto Center", size=15, bold=True).pack(
+            anchor="w")
+        label(brand_text, "Gestão para oficinas", size=9,
+              fg=TEXT_MUTED).pack(anchor="w")
+
+        if status["state"] == "relogio":
+            title = "Confira a data do computador"
+            explanation = (
+                "A data deste computador está anterior à última vez que o "
+                "sistema foi aberto. Corrija a data e a hora do Windows e "
+                "abra o sistema de novo — ou ative agora com o código do "
+                "vendedor. Seus dados estão salvos e nada foi apagado.")
+        elif status["state"] == "adulterado":
+            title = "Ativação necessária"
+            explanation = (
+                "Não foi possível confirmar o período de teste desta "
+                "instalação. Insira o código de ativação para liberar o "
+                "sistema. Seus dados estão salvos e nada foi apagado.")
+        else:
+            title = "Período de teste encerrado"
+            explanation = (
+                "Os 7 dias de teste gratuito terminaram. Para continuar "
+                "usando o C4 Auto Center, ative o sistema com o código do "
+                "vendedor. Tudo que você cadastrou durante o teste "
+                "continua salvo e volta a aparecer após a ativação.")
+        label(body, title, size=18, bold=True).pack(anchor="w", pady=(20, 6))
+        label(body, explanation, size=10, fg=TEXT_SECONDARY,
+              wraplength=570).pack(anchor="w")
+        label(body, "Para ativar: envie o código desta instalação ao "
+                    "vendedor, receba o código de ativação e cole abaixo. "
+                    "Entre em contato com o vendedor para ativar.",
+              size=10, fg=TEXT_SECONDARY, wraplength=570).pack(
+                  anchor="w", pady=(8, 14))
+        label(body, "Código desta instalação:", size=10, bold=True).pack(
+            anchor="w", pady=(0, 4))
+        self._install_code_row(body)
+
+        def on_success(workshop):
+            frame.destroy()
+            self.lock_frame = None
+            self._build_main()
+            messagebox.showinfo(
+                "Sistema ativado",
+                f"Ativação concluída para {workshop}.\n\n"
+                "O sistema está liberado permanentemente neste computador "
+                "e todos os dados cadastrados foram mantidos. Se preferir "
+                "começar com a base limpa, use \"Começar do zero\" nas "
+                "Configurações.", parent=self.root)
+
+        code_text, activate = self._activation_form(body, on_success)
+        buttons = tk.Frame(body, bg=CARD_BG)
+        buttons.pack(fill="x", pady=(16, 0))
+        ttk.Button(buttons, text="Fechar", style="Secondary.TButton",
+                   command=self.root.destroy).pack(side="right")
+        ttk.Button(buttons, text="Ativar e liberar o sistema",
+                   style="Primary.TButton", command=activate).pack(
+                       side="right", padx=(0, 8))
+        self.lock_code_text = code_text
+        self.lock_activate = activate
+        code_text.focus_set()
 
     def _build_topbar(self, content):
         topbar = tk.Frame(content, bg=CARD_BG)
@@ -2790,7 +3040,38 @@ class App:
 
     # ---------- configurações ----------
     def _build_settings(self):
-        frame = self.tabs["config"]
+        outer = self.tabs["config"]
+        # Conteúdo rolável: os cartões não podem ficar cortados em
+        # janelas mais baixas.
+        canvas = tk.Canvas(outer, bg=CONTENT_BG, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(outer, orient="vertical",
+                                  command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        frame = tk.Frame(canvas, bg=CONTENT_BG)
+        window_id = canvas.create_window((0, 0), window=frame, anchor="nw")
+        frame.bind("<Configure>", lambda _e: canvas.configure(
+            scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(
+            window_id, width=e.width))
+
+        def _wheel(event):
+            if getattr(event, "num", None) == 4:
+                canvas.yview_scroll(-3, "units")
+            elif getattr(event, "num", None) == 5:
+                canvas.yview_scroll(3, "units")
+            elif getattr(event, "delta", 0):
+                canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+        canvas.bind("<Enter>", lambda _e: (
+            canvas.bind_all("<MouseWheel>", _wheel),
+            canvas.bind_all("<Button-4>", _wheel),
+            canvas.bind_all("<Button-5>", _wheel)))
+        canvas.bind("<Leave>", lambda _e: (
+            canvas.unbind_all("<MouseWheel>"),
+            canvas.unbind_all("<Button-4>"),
+            canvas.unbind_all("<Button-5>")))
         settings = self.db.get_settings()
         form_card = card(frame)
         form_card.pack(fill="x")
@@ -2813,6 +3094,32 @@ class App:
                    command=self.save_settings).grid(row=4, column=1, sticky="w",
                                                     pady=(10, 0))
 
+        license_card = card(frame)
+        license_card.pack(fill="x", pady=(14, 0))
+        card_header(license_card, "Licença e ativação")
+        license_body = tk.Frame(license_card, bg=CARD_BG)
+        license_body.pack(fill="x", padx=16, pady=(2, 16))
+        self.license_status_label = label(license_body, "", size=11, bold=True)
+        self.license_status_label.pack(anchor="w")
+        self.license_detail_label = label(
+            license_body, "", size=9, fg=TEXT_SECONDARY, wraplength=920)
+        self.license_detail_label.pack(anchor="w", pady=(2, 10))
+        license_row = tk.Frame(license_body, bg=CARD_BG)
+        license_row.pack(fill="x")
+        self.license_install_label = label(license_row, "", size=11, bold=True)
+        self.license_install_label.pack(side="left")
+        self.license_copy_button = ttk.Button(
+            license_row, text="Copiar código da instalação",
+            style="Secondary.TButton",
+            command=lambda: self.license and self._copy_to_clipboard(
+                self.license.install_code))
+        self.license_copy_button.pack(side="left", padx=(12, 0))
+        self.license_activate_button = ttk.Button(
+            license_row, text="Ativar agora", style="Primary.TButton",
+            command=self.open_activation_dialog)
+        self.license_activate_button.pack(side="left", padx=(8, 0))
+        self.refresh_settings_license()
+
         backup_card = card(frame)
         backup_card.pack(fill="x", pady=(14, 0))
         card_header(backup_card, "Banco de dados e backup")
@@ -2830,6 +3137,18 @@ class App:
                    command=self.make_backup).pack(side="left")
         ttk.Button(buttons, text="Restaurar backup...", style="Secondary.TButton",
                    command=self.restore_backup).pack(side="left", padx=8)
+        reset_row = tk.Frame(backup, bg=CARD_BG)
+        reset_row.pack(fill="x", pady=(16, 0))
+        ttk.Button(reset_row, text="Começar do zero...",
+                   style="Danger.TButton",
+                   command=self.open_reset_dialog).pack(side="left")
+        label(reset_row,
+              "Apaga clientes, veículos, agenda, ordens, orçamentos, peças "
+              "e financeiro. Mantém os dados da oficina e a "
+              "licença/ativação" + ("; na demonstração, os exemplos voltam."
+                                    if self.demo else "."),
+              size=9, fg=TEXT_SECONDARY, wraplength=760).pack(
+                  side="left", padx=(12, 0))
 
         label(frame, "Dica: faça backup regularmente e guarde uma cópia fora do "
               "computador (pendrive ou nuvem). A restauração substitui todos os "
@@ -2840,6 +3159,123 @@ class App:
               "funciona 100% offline.", size=9, fg=TEXT_MUTED,
               bg=CONTENT_BG).pack(anchor="w", pady=(6, 0))
 
+    def refresh_settings_license(self):
+        if not hasattr(self, "license_status_label"):
+            return
+        if self.demo:
+            self.license_status_label.configure(
+                text="Demonstração — dados fictícios em banco separado")
+            self.license_detail_label.configure(
+                text="A demonstração sempre abre e não usa o período de "
+                     "teste. Para usar de verdade, abra o sistema pelo "
+                     "atalho normal: lá vale o teste de 7 dias e a ativação.")
+            self.license_install_label.configure(text="")
+            self.license_copy_button.pack_forget()
+            self.license_activate_button.pack_forget()
+            return
+        if self.license is None:
+            self.license_status_label.configure(text="Licença não verificada")
+            return
+        status = self.license.status()
+        self.license_install_label.configure(
+            text=f"Código desta instalação: {status['install_code']}")
+        if status["state"] == "ativado":
+            activated = status["activated_at"]
+            when = (f" em {format_date_br(activated.date().isoformat())}"
+                    if activated else "")
+            self.license_status_label.configure(
+                text=f"✓ Ativado para {status['workshop']}")
+            self.license_detail_label.configure(
+                text=f"Ativação permanente neste computador{when}. "
+                     "O sistema não trava mais.")
+            self.license_activate_button.configure(
+                text="Inserir outro código")
+            if not self.license_activate_button.winfo_ismapped():
+                self.license_activate_button.pack(side="left", padx=(8, 0))
+        else:
+            days = status["days_remaining"]
+            self.license_status_label.configure(
+                text=f"Teste: {_days_text(days)}")
+            self.license_detail_label.configure(
+                text="Envie o código desta instalação ao vendedor para "
+                     "receber o código de ativação. Ao ativar, tudo que "
+                     "você cadastrou continua salvo; se preferir a base "
+                     "limpa, use \"Começar do zero\" abaixo.")
+            self.license_activate_button.configure(text="Ativar agora")
+            if not self.license_activate_button.winfo_ismapped():
+                self.license_activate_button.pack(side="left", padx=(8, 0))
+
+    def open_reset_dialog(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Começar do zero")
+        dialog.configure(bg=CARD_BG)
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        body = tk.Frame(dialog, bg=CARD_BG)
+        body.pack(fill="both", expand=True, padx=24, pady=20)
+        label(body, "Começar do zero", size=15, bold=True).pack(anchor="w")
+        if self.demo:
+            explanation = (
+                "Isto apaga o que foi mexido na demonstração e traz os "
+                "dados de exemplo de volta. O sistema real não é tocado.")
+        else:
+            explanation = (
+                "Isto apaga TODOS os clientes, veículos, agendamentos, "
+                "ordens de serviço, orçamentos, peças e contas do "
+                "financeiro, e restaura o catálogo padrão de serviços.\n\n"
+                "Continuam salvos: os dados da oficina e a sua "
+                "licença/ativação (o prazo do teste também não muda).\n\n"
+                "Se quiser guardar o que existe hoje, faça um backup antes.")
+        label(body, explanation, size=10, fg=TEXT_SECONDARY,
+              wraplength=520).pack(anchor="w", pady=(6, 14))
+        ttk.Button(body, text="Fazer backup antes...",
+                   style="Secondary.TButton",
+                   command=lambda: self.make_backup(parent=dialog)).pack(
+                       anchor="w")
+        label(body, "Para confirmar, digite ZERAR abaixo:", size=10,
+              bold=True).pack(anchor="w", pady=(16, 4))
+        confirm_var = tk.StringVar()
+        EntryField(body, textvariable=confirm_var, width=24).pack(anchor="w")
+        buttons = tk.Frame(body, bg=CARD_BG)
+        buttons.pack(fill="x", pady=(16, 0))
+        ttk.Button(buttons, text="Cancelar", style="Secondary.TButton",
+                   command=dialog.destroy).pack(side="right")
+        confirm_button = ttk.Button(
+            buttons, text="Apagar tudo e começar do zero",
+            style="Danger.TButton", state="disabled",
+            command=lambda: self._do_reset(dialog))
+        confirm_button.pack(side="right", padx=(0, 8))
+        confirm_var.trace_add(
+            "write",
+            lambda *_a: confirm_button.configure(
+                state="normal" if confirm_var.get().strip().upper() == "ZERAR"
+                else "disabled"))
+        dialog.geometry("580x430")
+        center_window(dialog, self.root)
+        dialog.confirm_var = confirm_var
+        dialog.confirm_button = confirm_button
+        self._reset_dialog = dialog
+        dialog.grab_set()
+        return dialog
+
+    def _do_reset(self, dialog):
+        def reset():
+            self.db.reset_data()
+            if self.demo:
+                self.db.seed_demo()
+            if self.license is not None:
+                self.license.sync_db_mirror()
+            dialog.destroy()
+            self.refresh_all()
+            self.refresh_settings_license()
+            messagebox.showinfo(
+                "Começar do zero",
+                "Pronto: o sistema está limpo para começar de novo."
+                if not self.demo else
+                "Demonstração restaurada com os dados de exemplo.",
+                parent=self.root)
+        self.guard(reset)
+
     def save_settings(self):
         values = {key: var.get().strip() for key, var in self.settings_vars.items()}
         self.db.save_settings(values)
@@ -2848,16 +3284,17 @@ class App:
         messagebox.showinfo("Configurações", "Dados da oficina salvos.",
                             parent=self.root)
 
-    def make_backup(self):
+    def make_backup(self, parent=None):
+        parent = parent or self.root
         path = filedialog.asksaveasfilename(
-            parent=self.root, defaultextension=".db",
+            parent=parent, defaultextension=".db",
             initialfile=f"c4-auto-center-backup-{date.today().isoformat()}.db",
             filetypes=[("Banco SQLite", "*.db")])
         if path:
             self.guard(lambda: (
                 self.db.backup_to(path),
                 messagebox.showinfo("Backup", f"Backup salvo em:\n{path}",
-                                    parent=self.root)))
+                                    parent=parent)))
 
     def restore_backup(self):
         path = filedialog.askopenfilename(
@@ -2872,6 +3309,10 @@ class App:
 
         def restore():
             self.db.restore_from(os.path.abspath(path))
+            if self.license is not None:
+                # A licença atual manda: restaurar um backup antigo não
+                # reinicia o teste nem desfaz a ativação.
+                self.license.sync_db_mirror()
             settings = self.db.get_settings()
             for key, var in self.settings_vars.items():
                 var.set(settings.get(key, ""))
@@ -2883,5 +3324,5 @@ class App:
         self.guard(restore)
 
 
-def run(db):
-    App(db).run()
+def run(db, license_manager=None, demo=False):
+    App(db, license_manager=license_manager, demo=demo).run()

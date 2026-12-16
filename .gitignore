@@ -20,3 +20,9 @@ dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# Licença/ativação (nunca versionar estado nem chave do vendedor)
+licenca.json
+*chave*privada*
+*gerador*ativacao*
+registro-ativacoes.json

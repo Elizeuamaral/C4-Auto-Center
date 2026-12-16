@@ -6,7 +6,7 @@ uso apenas em computador. Funciona 100% offline, sem mensalidade de servidor.
 - **Linguagem:** Python 3 (somente biblioteca padrão — sem `pip install`)
 - **Interface:** Tkinter
 - **Banco de dados:** SQLite local, criado automaticamente na primeira execução
-- **Versão:** 0.3.0 (orçamento em PDF e relatórios geráveis em PDF/CSV)
+- **Versão:** 0.4.0 (teste de 7 dias com ativação por código, demonstração separada e começar do zero)
 
 ## Como rodar
 
@@ -16,7 +16,7 @@ Pré-requisito: Python 3.10 ou superior instalado
 
 ### Windows
 
-1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.3.0-Windows.zip`
+1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.4.0-Windows.zip`
    (ou clone este repositório). Não abra os arquivos de dentro do zip,
    sem extrair.
 2. Dê duplo clique em **"2 - ABRIR C4 Auto Center.bat"** para o uso normal,
@@ -59,8 +59,10 @@ orçamento fictícios), rode uma vez com:
 python main.py --demo
 ```
 
-Os dados de demonstração só são criados se o banco estiver vazio; o uso
-normal (`python main.py`) não é poluído por eles.
+A demonstração usa um **banco separado** (`c4_auto_center_demo.db`), com
+aviso "DEMONSTRAÇÃO" na tela: ela nunca mistura dados fictícios com o
+sistema real, sempre abre (não gasta o período de teste) e os exemplos só
+são criados se o banco de demonstração estiver vazio.
 
 ### Linux / macOS
 
@@ -75,14 +77,47 @@ O banco SQLite é criado automaticamente:
 
 - **Windows:** `%APPDATA%\C4AutoCenter\c4_auto_center.db`
 - **Linux/macOS:** `~/.c4-auto-center/c4_auto_center.db`
+- **Demonstração:** `c4_auto_center_demo.db` na mesma pasta (separado)
+- **Licença:** `licenca.json` na mesma pasta (não apague nem edite: é o
+  registro do teste/ativação desta instalação)
 
-Para usar outro caminho: `python main.py --db caminho\do\banco.db`.
+Para usar outro caminho de banco: `python main.py --db caminho\do\banco.db`.
+
+## Teste de 7 dias e ativação
+
+Na primeira abertura do **sistema real** (atalho "2 - ABRIR"), começa um
+**teste gratuito de 7 dias**, com aviso dos dias restantes no menu lateral
+e botão **"Ativar agora"**. Cada instalação tem um **código da instalação**
+único (formato `C4-XXXX-XXXX`, mostrado no menu de ativação e nas
+Configurações, com botão de copiar).
+
+Para ativar: envie o código da instalação ao vendedor; ele gera um
+**código de ativação** só para esta instalação e oficina (assinado
+criptograficamente, conferido offline — código de outra instalação ou
+adulterado é recusado). Cole o código em **Ativar agora** e o sistema fica
+liberado **permanentemente** neste computador, mantendo tudo que foi
+cadastrado durante o teste. Quem já comprou pode ativar no primeiro dia e
+nunca vê trava.
+
+Vencidos os 7 dias sem ativação, o sistema abre numa tela de trava pedindo
+o código, **sem apagar nada**: ao ativar, os dados do teste voltam. Se
+preferir começar com a base limpa, use **Configurações → Começar do
+zero...** (pede confirmação digitando ZERAR e oferece backup antes; apaga
+os cadastros e movimentos, mantém dados da oficina e a licença/ativação,
+sem reiniciar o prazo do teste).
+
+Quem atualiza de uma versão anterior começa o teste de 7 dias na primeira
+abertura da v0.4.0, com aviso na tela — ninguém fica trancado de surpresa.
+Apagar o banco de dados não reinicia o teste nem desfaz a ativação, e
+voltar o relógio do computador também trava o sistema até corrigir a data
+ou ativar. Como todo sistema offline, a trava detém o uso casual; ela não
+é inquebrável por quem inspeciona o código-fonte.
 
 **Backup:** na aba **Configurações**, use "Fazer backup..." e guarde a cópia
 fora do computador (pendrive ou nuvem). "Restaurar backup..." substitui os
 dados atuais pelos do arquivo escolhido.
 
-## Funcionalidades (v0.3.0)
+## Funcionalidades (v0.4.0)
 
 1. **Painel do dia** — agendamentos de hoje, veículos na oficina (OS abertas),
    orçamentos aguardando aprovação, faturamento recebido no mês e alerta de
@@ -128,7 +163,9 @@ dados atuais pelos do arquivo escolhido.
    (situação atual), peças em estoque e estoque baixo (situação atual) e
    agendamentos do período. Período sem registros gera documento informando
    que não há registros.
-10. **Configurações** — dados da oficina, backup e restauração do SQLite.
+10. **Configurações** — dados da oficina, **licença e ativação** (status do
+    teste/ativado e código da instalação), backup e restauração do SQLite e
+    **começar do zero** com confirmação e oferta de backup.
 11. **Busca global** por cliente, placa ou número da OS.
 12. **Exportar/imprimir** OS e orçamento como arquivo HTML local (abre no
     navegador e imprime com Ctrl+P).
@@ -148,10 +185,12 @@ c4_auto_center/
     exporter.py             # exportação de OS/orçamento em HTML e PDF
     pdf.py                  # escritor de PDF A4 (só biblioteca padrão)
     reports.py              # relatórios geráveis (PDF/CSV)
+    license.py              # teste de 7 dias e ativação (só chave pública)
     utils.py                # moeda BRL, datas, placas, validações
 tests/
     test_core.py            # testes automatizados (unittest)
     test_pdf_reports.py     # testes do PDF do orçamento e dos relatórios
+    test_license.py         # testes da trava de venda e da ativação
 ```
 
 ## Testes
@@ -165,7 +204,11 @@ agendamento com conflito, check-in virando OS, avanço no kanban, orçamento
 aprovado virando OS, entrega gerando conta a receber e pagamento, baixa de
 estoque, painel/relatórios/busca, backup/restauração, dados de demonstração,
 exportação HTML, PDF do orçamento (arquivo %PDF, textos, total e quebra de
-página) e os sete relatórios (totais, período vazio, PDF e CSV).
+página), os sete relatórios (totais, período vazio, PDF e CSV) e a trava
+de venda (início/dias restantes/vencimento do teste, ativação válida e
+recusa de código de outra instalação ou adulterado, relógio voltado para
+trás, apagar o banco não reinicia o teste, começar do zero mantendo a
+licença e demonstração isolada do banco real).
 
 ## Gerar um executável .exe (opcional, para vender)
 
@@ -189,7 +232,7 @@ Protótipo navegável aprovado por Elizeu em 2026-12-12, incluindo os ajustes:
 histórico de clientes/veículos e serviços/preços em tabela (sem tags), OS em
 kanban e agenda em calendário semana/mês.
 
-### Etapa 2 — Desenvolvimento ✅ v0.3.0
+### Etapa 2 — Desenvolvimento ✅ v0.4.0
 
 Sistema em Python + SQLite, apenas para computador, publicado no repositório
 `C4-Auto-Center` do GitHub. A v0.1.0 foi validada funcional no Windows;
@@ -202,8 +245,32 @@ na última coluna do kanban, células da agenda só com a quantidade de
 agendados e duração do novo agendamento vinda do serviço selecionado.
 A v0.3.0 adicionou o orçamento em PDF para entregar ao cliente e o botão
 "Gerar relatório" com escolha do tipo de relatório em PDF ou CSV.
+A v0.4.0 adicionou a trava de venda (teste de 7 dias + código de ativação
+único por instalação), a demonstração em banco separado e o botão
+"Começar do zero".
 
 ## Changelog
+
+### v0.4.0 — Trava de venda: teste de 7 dias e ativação
+- Sistema real com **teste gratuito de 7 dias** a partir da primeira
+  abertura, aviso de dias restantes no menu lateral e botão **"Ativar
+  agora"**; vencido o prazo, tela de trava sem acesso aos dados até ativar
+  (nada é apagado)
+- **Código de ativação único por instalação**, assinado com Ed25519 pelo
+  gerador do vendedor (que fica fora deste repositório); o sistema só tem a
+  chave pública e confere offline — código de outra instalação/oficina ou
+  adulterado é recusado. Ativação permanente, com nome da oficina e data
+  nas Configurações
+- Estado da licença fora do banco principal (arquivo próprio + espelho no
+  banco + registro do Windows), com selo de integridade: apagar o banco
+  não reinicia o teste, editar o estado é detectado e relógio voltado para
+  trás trava até corrigir ou ativar
+- **Demonstração em banco separado** (`c4_auto_center_demo.db`), sempre
+  aberta e identificada na tela, sem contaminar a base real nem gastar o
+  teste
+- **Começar do zero** nas Configurações: confirmação digitando ZERAR,
+  oferta de backup antes, apaga cadastros/movimentos e restaura o catálogo
+  padrão, mantendo dados da oficina e licença/ativação
 
 ### v0.3.0 — Orçamento em PDF e relatórios geráveis
 - Orçamentos: botão **"Gerar PDF"** na tela de Orçamentos (orçamento
@@ -262,5 +329,6 @@ A v0.3.0 adicionou o orçamento em PDF para entregar ao cliente e o botão
 - [x] Correção de abertura no Windows — v0.2.1
 - [x] Ajustes de kanban/agenda/agendamento — v0.2.2
 - [x] Orçamento em PDF e relatórios geráveis — v0.3.0
+- [x] Trava de venda (teste de 7 dias + ativação) — v0.4.0
 - [ ] Validação do novo layout no computador do Elizeu (Windows)
 - [ ] Empacotamento .exe para venda

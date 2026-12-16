@@ -1,13 +1,31 @@
-C4 AUTO CENTER v0.3.0 - TESTE RAPIDO NO WINDOWS
-================================================
+C4 AUTO CENTER v0.4.0 - COMO ABRIR, TESTAR E ATIVAR NO WINDOWS
+================================================================
 
 1. Descompacte o zip (botao direito no arquivo > Extrair tudo).
    Nao abra os arquivos de dentro do zip, sem extrair.
-2. Clique duas vezes em "1 - TESTAR com dados de exemplo.bat".
-   O sistema abre com clientes, agenda, OS e orcamentos ficticios.
-3. Para usar de verdade (sem dados ficticios), feche e clique em
-   "2 - ABRIR C4 Auto Center.bat".
-   Seus dados da versao anterior sao mantidos: o banco nao muda.
+2. Para conhecer o sistema com dados ficticios, clique duas vezes em
+   "1 - TESTAR com dados de exemplo.bat". A demonstracao usa um banco
+   separado, sempre abre e nao mistura nada com o sistema real.
+3. Para usar de verdade, clique em "2 - ABRIR C4 Auto Center.bat".
+   Na primeira abertura comeca o TESTE GRATUITO DE 7 DIAS, com aviso
+   dos dias restantes no menu lateral. Cadastre sua oficina e use
+   normalmente: tudo fica salvo.
+
+COMO ATIVAR (antes ou depois do teste):
+- No menu lateral, clique em "Ativar agora" (ou va em Configuracoes >
+  Licenca e ativacao).
+- Envie ao vendedor o CODIGO DESTA INSTALACAO mostrado na tela
+  (formato C4-XXXX-XXXX; tem botao para copiar).
+- O vendedor devolve um CODIGO DE ATIVACAO so para esta instalacao.
+  Cole o codigo na tela de ativacao e clique em "Ativar".
+- A ativacao e permanente neste computador e mantem tudo que voce
+  cadastrou durante o teste. Quem ja comprou pode ativar no primeiro
+  dia e nunca ve trava.
+- Se os 7 dias vencerem sem ativar, o sistema abre numa tela pedindo
+  o codigo, sem apagar nada: ao ativar, seus dados voltam.
+- Se preferir comecar com a base limpa depois de ativar, use
+  Configuracoes > "Comecar do zero..." (ele oferece backup antes e
+  pede para digitar ZERAR para confirmar). A licenca continua ativa.
 
 SE O WINDOWS BLOQUEAR O ARQUIVO (.bat):
 O Controle de Aplicativo Inteligente bloqueia arquivos desse tipo
@@ -34,17 +52,12 @@ gerenciador "py", sem nenhum Python dentro dele - e o erro
   - Depois de instalar, clique no arquivo .bat de novo.
 
 Se aparecer qualquer outra mensagem de erro, tire um print da
-janela e envie para o C4.
+janela e envie para o vendedor.
 
-NOVIDADES DA v0.3.0:
-- Orcamentos: selecione um orcamento e clique em "Gerar PDF"
-  (tambem dentro do detalhe do orcamento). Abre o "Salvar como"
-  com nome sugerido e gera um PDF apresentavel para entregar
-  ao cliente, com itens, total, condicoes e assinatura.
-  Depois de gerar, o sistema oferece abrir o PDF.
-- Relatorios: o botao "Gerar relatorio" agora funciona. Ele abre
-  uma janela para escolher qual relatorio gerar (faturamento,
-  servicos mais vendidos, clientes que mais retornam, ordens de
-  servico, contas a receber/vencidas, estoque/estoque baixo e
-  agendamentos), o periodo e o formato: PDF ou CSV (planilha).
-  Contas a receber e estoque mostram a situacao atual.
+NOVIDADES DA v0.4.0:
+- Teste gratuito de 7 dias no sistema real, com aviso de dias
+  restantes e ativacao por codigo unico desta instalacao.
+- Demonstracao em banco separado: dados de exemplo nao se misturam
+  mais com o sistema real.
+- Botao "Comecar do zero" nas Configuracoes, com oferta de backup.
+- Orcamento em PDF e relatorios em PDF/CSV (da v0.3.0) continuam.

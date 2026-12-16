@@ -136,7 +136,7 @@ CREATE TABLE IF NOT EXISTS receivables (
 """
 
 
-def default_db_path() -> str:
+def data_folder() -> str:
     """Pasta local de dados do usuário (criada se não existir)."""
     if os.name == "nt":
         base = os.environ.get("APPDATA") or os.path.expanduser("~")
@@ -144,7 +144,17 @@ def default_db_path() -> str:
     else:
         folder = os.path.join(os.path.expanduser("~"), ".c4-auto-center")
     os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, "c4_auto_center.db")
+    return folder
+
+
+def default_db_path() -> str:
+    """Banco real da oficina."""
+    return os.path.join(data_folder(), "c4_auto_center.db")
+
+
+def demo_db_path() -> str:
+    """Banco de demonstração, separado do real (nunca contamina a base)."""
+    return os.path.join(data_folder(), "c4_auto_center_demo.db")
 
 
 class Database:
@@ -1047,6 +1057,28 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self._init_schema()
+
+    def reset_data(self):
+        """Começar do zero: apaga os cadastros e movimentos, mantém as
+        configurações (dados da oficina e espelho da licença) e restaura
+        o catálogo padrão de serviços. Não mexe no teste/ativação."""
+        tables = ["receivables", "os_items", "service_orders", "quote_items",
+                  "quotes", "appointments", "vehicles", "clients", "parts",
+                  "services"]
+        self.conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            for table in tables:
+                self.conn.execute(f"DELETE FROM {table}")
+            self.conn.execute(
+                "DELETE FROM sqlite_sequence WHERE name IN (%s)"
+                % ",".join("?" * len(tables)), tables)
+            self.conn.executemany(
+                "INSERT INTO services (name, category, price_cents,"
+                " duration_min, description) VALUES (?, ?, ?, ?, ?)",
+                DEFAULT_SERVICES)
+            self.conn.commit()
+        finally:
+            self.conn.execute("PRAGMA foreign_keys = ON")
 
     def seed_demo(self):
         """Dados de demonstração (somente se ainda não houver clientes)."""
