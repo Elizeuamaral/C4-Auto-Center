@@ -1,7 +1,7 @@
 """Interface desktop (Tkinter) do C4 Auto Center — somente biblioteca padrão.
 
-v0.5.1: no detalhe da ordem de serviço e do orçamento, o documento
-gerado é somente PDF (botão "Gerar PDF"), sem exportação em HTML.
+v0.6.0: login com usuários criados pelo administrador (CRUD em
+Configurações → Usuários e acesso). Demonstração continua sem login.
 """
 from __future__ import annotations
 
@@ -84,6 +84,8 @@ STATUS_STYLES = {
     "cancelado": ("#991B1B", "#FEF2F2", "#DC2626"),
     "concluido": ("#33475E", "#EEF2F7", "#64748B"),
     "pago": ("#166534", "#F0FDF4", "#16A34A"),
+    "ativo": ("#166534", "#F0FDF4", "#16A34A"),
+    "inativo": ("#991B1B", "#FEF2F2", "#DC2626"),
     "aberto": ("#92400E", "#FFFBEB", "#D97706"),
     "estoque_baixo": ("#991B1B", "#FEF2F2", "#DC2626"),
 }
@@ -109,7 +111,7 @@ PAGE_SUBTITLES = {
     "pecas": "Controle de peças, custos, preços de venda e estoque mínimo",
     "financeiro": "Contas a receber geradas na entrega das ordens de serviço",
     "relatorios": "Prévia do período e geração de relatórios em PDF ou planilha (CSV)",
-    "config": "Dados da oficina, licença, atualização, backup e começar do zero",
+    "config": "Dados da oficina, usuários e acesso, licença, atualização, backup e começar do zero",
 }
 
 FONT = "TkDefaultFont"  # substituído em setup_theme() pela melhor fonte disponível
@@ -266,7 +268,8 @@ def card_header(parent, title, subtitle=None):
 class EntryField(tk.Frame):
     """Campo de texto com borda, respiro interno e placeholder opcional."""
 
-    def __init__(self, parent, textvariable=None, width=30, placeholder=None):
+    def __init__(self, parent, textvariable=None, width=30, placeholder=None,
+                 show=None):
         super().__init__(parent, bg=CARD_BG, highlightthickness=1,
                          highlightbackground=BORDER_STRONG, highlightcolor=BORDER_STRONG)
         self.var = textvariable if textvariable is not None else tk.StringVar()
@@ -276,7 +279,7 @@ class EntryField(tk.Frame):
             self, textvariable=self.var, width=width, font=F(10), bd=0,
             relief="flat", bg=CARD_BG, fg=TEXT, insertbackground=TEXT,
             selectbackground=SELECT_BG, selectforeground=TEXT,
-            highlightthickness=0)
+            highlightthickness=0, show=show or "")
         self.entry.pack(fill="both", expand=True, padx=9, pady=6)
         self.entry.bind("<FocusIn>", self._focus_in)
         self.entry.bind("<FocusOut>", self._focus_out)
@@ -481,6 +484,7 @@ class FormDialog(tk.Toplevel):
         self.result = None
         self.vars = {}
         self.widgets = {}
+        self.kinds = {}
         initial = initial or {}
         body = tk.Frame(self, bg=CARD_BG)
         body.pack(fill="both", expand=True, padx=22, pady=18)
@@ -493,9 +497,12 @@ class FormDialog(tk.Toplevel):
                 row=row, column=0, sticky="e", padx=(0, 12), pady=5)
             var = tk.StringVar(value=str(initial.get(key, "") or ""))
             self.vars[key] = var
+            self.kinds[key] = kind
             if kind == "combo":
                 widget = ttk.Combobox(body, textvariable=var, values=options or [],
                                       width=44, state="readonly")
+            elif kind == "password":
+                widget = EntryField(body, textvariable=var, width=44, show="•")
             else:
                 widget = EntryField(body, textvariable=var, width=44)
             widget.grid(row=row, column=1, sticky="ew", pady=5)
@@ -522,7 +529,10 @@ class FormDialog(tk.Toplevel):
         self.wait_window()
 
     def _save(self):
-        data = {key: var.get().strip() for key, var in self.vars.items()}
+        # Senha não é aparada: espaços fazem parte do que foi digitado.
+        data = {key: (var.get() if self.kinds.get(key) == "password"
+                      else var.get().strip())
+                for key, var in self.vars.items()}
         if self.on_submit is not None:
             try:
                 self.on_submit(data)
@@ -677,13 +687,208 @@ class App:
         self._drag_card = None
         self.current_page = "painel"
         self.lock_frame = None
+        self.login_frame = None
+        self.current_user = None
+        self._trial_welcome_shown = False
+        if demo:
+            # Demonstração é vitrine: sem login, identificada na tela.
+            self.current_user = {"id": None, "name": "Demonstração",
+                                 "username": "demo", "role": "admin",
+                                 "role_label": "Demonstração", "active": True}
 
+        # Ordem das travas: licença vencida primeiro, depois o login.
         if self.license is not None and self.license.locked:
             self._build_lock_screen()
-        else:
+        elif demo:
             self._build_main()
-            if self.license is not None and self.license.first_run:
-                self.root.after(400, self._show_trial_welcome)
+        else:
+            self._build_login_screen()
+
+    # ---------- login e sessão ----------
+    @property
+    def is_admin(self):
+        return bool(self.current_user
+                    and self.current_user.get("role") == "admin")
+
+    def _clear_root(self):
+        for child in self.root.winfo_children():
+            child.destroy()
+        self.lock_frame = None
+        self.login_frame = None
+        self.root.columnconfigure(0, weight=0)
+        self.root.columnconfigure(1, weight=0)
+        self.root.rowconfigure(0, weight=0)
+
+    def _enter_system(self, user):
+        self.current_user = user
+        self._clear_root()
+        self._build_main()
+        if (self.license is not None and self.license.first_run
+                and not self._trial_welcome_shown):
+            self._trial_welcome_shown = True
+            self.root.after(400, self._show_trial_welcome)
+
+    def logout(self):
+        """Sair/trocar usuário: volta ao login sem fechar o programa."""
+        self.current_user = None
+        self._clear_root()
+        self._build_login_screen()
+
+    def _auth_card(self, title, subtitle):
+        frame = tk.Frame(self.root, bg=SIDEBAR_BG)
+        frame.pack(fill="both", expand=True)
+        self.login_frame = frame
+        card_box = card(frame)
+        card_box.place(relx=0.5, rely=0.5, anchor="center", width=540)
+        body = tk.Frame(card_box, bg=CARD_BG)
+        body.pack(fill="both", expand=True, padx=36, pady=30)
+        brand = tk.Frame(body, bg=CARD_BG)
+        brand.pack(anchor="w")
+        logo = tk.Canvas(brand, width=46, height=46, bg=CARD_BG,
+                         highlightthickness=0)
+        logo.pack(side="left")
+        round_rectangle(logo, 1, 1, 45, 45, 11, fill=ACCENT, outline="")
+        logo.create_text(23, 24, text="C4", fill="#FFFFFF",
+                         font=F(16, bold=True))
+        brand_text = tk.Frame(brand, bg=CARD_BG)
+        brand_text.pack(side="left", padx=(12, 0))
+        label(brand_text, "C4 Auto Center", size=15, bold=True).pack(anchor="w")
+        label(brand_text, "Gestão para oficinas", size=9,
+              fg=TEXT_MUTED).pack(anchor="w")
+        label(body, title, size=18, bold=True).pack(anchor="w", pady=(22, 4))
+        label(body, subtitle, size=10, fg=TEXT_SECONDARY,
+              wraplength=468).pack(anchor="w", pady=(0, 8))
+        return body
+
+    @staticmethod
+    def _auth_field(body, field_label, show=None):
+        label(body, field_label, size=10, bold=True).pack(
+            anchor="w", pady=(12, 4))
+        var = tk.StringVar()
+        field = EntryField(body, textvariable=var, width=52, show=show)
+        field.pack(fill="x")
+        return var, field
+
+    def _build_login_screen(self):
+        if not self.db.has_users():
+            self._build_first_admin_screen()
+            return
+        body = self._auth_card(
+            "Entrar no sistema",
+            "Informe o usuário e a senha criados pelo administrador "
+            "da oficina.")
+        username_var, username_field = self._auth_field(body, "Usuário")
+        password_var, password_field = self._auth_field(
+            body, "Senha", show="•")
+        show_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            body, text="Mostrar senha", variable=show_var, bg=CARD_BG,
+            fg=TEXT_SECONDARY, font=F(9), activebackground=CARD_BG,
+            selectcolor=CARD_BG, highlightthickness=0, cursor="hand2",
+            command=lambda: password_field.entry.configure(
+                show="" if show_var.get() else "•")).pack(
+                    anchor="w", pady=(8, 0))
+        error_label = label(body, "", size=9, fg="#B42318", wraplength=468)
+        error_label.pack(anchor="w", pady=(10, 0))
+
+        def attempt():
+            try:
+                user = self.db.authenticate(
+                    username_var.get(), password_var.get())
+            except ValidationError as exc:
+                error_label.configure(text=str(exc))
+                password_var.set("")
+                target = (username_field if exc.field == "username"
+                          else password_field)
+                target.focus_set()
+                return False
+            self._enter_system(user)
+            return True
+
+        buttons = tk.Frame(body, bg=CARD_BG)
+        buttons.pack(fill="x", pady=(18, 0))
+        ttk.Button(buttons, text="Fechar", style="Secondary.TButton",
+                   command=self.root.destroy).pack(side="right")
+        ttk.Button(buttons, text="Entrar", style="Primary.TButton",
+                   command=attempt).pack(side="right", padx=(0, 8))
+        label(body, "Esqueceu a senha? Peça a um administrador para "
+                    "redefinir em Configurações → Usuários e acesso.",
+              size=9, fg=TEXT_MUTED, wraplength=468).pack(
+                  anchor="w", pady=(16, 0))
+        username_field.bind_return(lambda: password_field.focus_set())
+        password_field.bind_return(attempt)
+        self.login_username_var = username_var
+        self.login_password_var = password_var
+        self.login_error_label = error_label
+        self.login_attempt = attempt
+        username_field.focus_set()
+
+    def _build_first_admin_screen(self):
+        body = self._auth_card(
+            "Criar usuário administrador",
+            "Primeira abertura: crie o administrador que vai gerenciar "
+            "os acessos da oficina. Não existe usuário nem senha de "
+            "fábrica — guarde esta senha em lugar seguro. Os dados já "
+            "cadastrados são mantidos.")
+        name_var, name_field = self._auth_field(body, "Seu nome")
+        username_var, username_field = self._auth_field(
+            body, "Usuário (para entrar, ex.: carlos.silva)")
+        password_var, password_field = self._auth_field(
+            body, "Senha (mínimo 6 caracteres)", show="•")
+        confirm_var, confirm_field = self._auth_field(
+            body, "Confirmar senha", show="•")
+        show_var = tk.BooleanVar(value=False)
+
+        def toggle_show():
+            show = "" if show_var.get() else "•"
+            password_field.entry.configure(show=show)
+            confirm_field.entry.configure(show=show)
+
+        tk.Checkbutton(
+            body, text="Mostrar senha", variable=show_var, bg=CARD_BG,
+            fg=TEXT_SECONDARY, font=F(9), activebackground=CARD_BG,
+            selectcolor=CARD_BG, highlightthickness=0, cursor="hand2",
+            command=toggle_show).pack(anchor="w", pady=(8, 0))
+        error_label = label(body, "", size=9, fg="#B42318", wraplength=468)
+        error_label.pack(anchor="w", pady=(10, 0))
+        fields = {"name": name_field, "username": username_field,
+                  "password": password_field,
+                  "password_confirm": confirm_field}
+
+        def create():
+            try:
+                user = self.db.create_first_admin(
+                    name_var.get(), username_var.get(),
+                    password_var.get(), confirm_var.get())
+                user = self.db.authenticate(username_var.get(),
+                                            password_var.get())
+            except ValidationError as exc:
+                error_label.configure(
+                    text=f"{exc} Nada foi perdido: corrija e tente de novo.")
+                target = fields.get(exc.field) if exc.field else None
+                if target is not None:
+                    target.focus_set()
+                return False
+            self._enter_system(user)
+            return True
+
+        buttons = tk.Frame(body, bg=CARD_BG)
+        buttons.pack(fill="x", pady=(18, 0))
+        ttk.Button(buttons, text="Fechar", style="Secondary.TButton",
+                   command=self.root.destroy).pack(side="right")
+        ttk.Button(buttons, text="Criar administrador e entrar",
+                   style="Primary.TButton", command=create).pack(
+                       side="right", padx=(0, 8))
+        name_field.bind_return(lambda: username_field.focus_set())
+        username_field.bind_return(lambda: password_field.focus_set())
+        password_field.bind_return(lambda: confirm_field.focus_set())
+        confirm_field.bind_return(create)
+        self.first_admin_vars = {"name": name_var, "username": username_var,
+                                 "password": password_var,
+                                 "password_confirm": confirm_var}
+        self.first_admin_error_label = error_label
+        self.first_admin_create = create
+        name_field.focus_set()
 
     def _build_main(self):
         self.root.columnconfigure(1, weight=1)
@@ -744,6 +949,10 @@ class App:
         nav.grid(row=2, column=0, sticky="new")
         self.nav_items = {}
         for key, nav_label, _title in PAGES:
+            if key == "config" and not self.is_admin:
+                # Usuário comum: módulos operacionais, sem Configurações
+                # (licença, atualização, backup, zerar e usuários).
+                continue
             item = tk.Frame(nav, bg=SIDEBAR_BG, cursor="hand2", takefocus=1,
                             highlightthickness=1, highlightbackground=SIDEBAR_BG,
                             highlightcolor="#3D5878")
@@ -765,6 +974,9 @@ class App:
 
         footer = tk.Frame(sidebar, bg=SIDEBAR_BG)
         footer.grid(row=3, column=0, sticky="ew", padx=22, pady=(12, 18))
+        self.user_box = tk.Frame(footer, bg=SIDEBAR_BG)
+        self.user_box.pack(fill="x", pady=(0, 12))
+        self.refresh_user_box()
         self.license_box = tk.Frame(footer, bg=SIDEBAR_BG)
         self.license_box.pack(fill="x", pady=(0, 12))
         self.refresh_license_box()
@@ -777,7 +989,27 @@ class App:
         label(footer, f"Versão {__version__} · 100% offline", size=9,
               fg=SIDEBAR_MUTED, bg=SIDEBAR_BG).pack(anchor="w", pady=(2, 0))
 
+    def refresh_user_box(self):
+        """Quem está logado + Sair/trocar usuário, no menu lateral."""
+        if not hasattr(self, "user_box"):
+            return
+        for child in self.user_box.winfo_children():
+            child.destroy()
+        if not self.current_user:
+            return
+        label(self.user_box, self.current_user.get("name") or "",
+              size=10, bold=True, fg="#FFFFFF", bg=SIDEBAR_BG,
+              wraplength=186).pack(anchor="w")
+        label(self.user_box,
+              self.current_user.get("role_label") or "", size=9,
+              fg=SIDEBAR_MUTED, bg=SIDEBAR_BG).pack(anchor="w")
+        if not self.demo:
+            small_button(self.user_box, "Sair / trocar usuário",
+                         self.logout).pack(anchor="w", pady=(7, 0))
+
     def _nav_paint(self, key, state):
+        if key not in self.nav_items:
+            return
         item, bar, icon, text = self.nav_items[key]
         if state == "active":
             bg, fg, icon_color, bold = SIDEBAR_ACTIVE, "#FFFFFF", ACCENT, True
@@ -1009,16 +1241,14 @@ class App:
         self._install_code_row(body)
 
         def on_success(workshop):
-            frame.destroy()
-            self.lock_frame = None
-            self._build_main()
+            self._clear_root()
+            self._build_login_screen()
             messagebox.showinfo(
                 "Sistema ativado",
                 f"Ativação concluída para {workshop}.\n\n"
                 "O sistema está liberado permanentemente neste computador "
-                "e todos os dados cadastrados foram mantidos. Se preferir "
-                "começar com a base limpa, use \"Começar do zero\" nas "
-                "Configurações.", parent=self.root)
+                "e todos os dados cadastrados foram mantidos. Entre com "
+                "seu usuário e senha para continuar.", parent=self.root)
 
         code_text, activate = self._activation_form(body, on_success)
         buttons = tk.Frame(body, bg=CARD_BG)
@@ -1078,6 +1308,12 @@ class App:
         self.root.mainloop()
 
     def show_tab(self, key):
+        if key == "config" and not self.is_admin:
+            messagebox.showwarning(
+                "Acesso restrito",
+                "Configurações é somente para administradores.",
+                parent=self.root)
+            key = "painel"
         self.current_page = key
         self.tabs[key].tkraise()
         for page_key, _nav, title in PAGES:
@@ -1210,6 +1446,8 @@ class App:
         self.refresh_clients()
         self.refresh_parts()
         self.refresh_finance()
+        if getattr(self, "users_tree", None):
+            self.refresh_users()
 
     def global_search(self):
         term = self.search_field.value()
@@ -3353,6 +3591,63 @@ class App:
                    command=self.save_settings).grid(row=4, column=1, sticky="w",
                                                     pady=(10, 0))
 
+        users_card = card(frame)
+        users_card.pack(fill="x", pady=(14, 0))
+        card_header(users_card, "Usuários e acesso",
+                    "quem pode entrar no sistema — somente administrador")
+        users_body = tk.Frame(users_card, bg=CARD_BG)
+        users_body.pack(fill="x", padx=16, pady=(2, 16))
+        if self.demo:
+            label(users_body,
+                  "A demonstração abre sem login. No sistema real, o "
+                  "administrador cria aqui os usuários e senhas da "
+                  "equipe: perfil Usuário acessa os módulos do dia a "
+                  "dia; perfil Administrador também vê Configurações.",
+                  size=9, fg=TEXT_SECONDARY, wraplength=920).pack(anchor="w")
+            self.users_tree = None
+        else:
+            label(users_body,
+                  "Cada pessoa entra com o próprio usuário e senha. "
+                  "Perfil Usuário: módulos operacionais, sem "
+                  "Configurações. Perfil Administrador: tudo, incluindo "
+                  "usuários, licença, atualização e backup. Senhas são "
+                  "guardadas só como código seguro (hash), nunca em "
+                  "texto puro, e vão junto no backup do banco.",
+                  size=9, fg=TEXT_SECONDARY, wraplength=920).pack(
+                      anchor="w", pady=(0, 10))
+            tree_holder = tk.Frame(users_body, bg=CARD_BG, height=190)
+            tree_holder.pack(fill="x")
+            tree_holder.pack_propagate(False)
+            self.users_tree = make_tree(tree_holder, [
+                ("Nome", 240, "w", True), ("Usuário", 150, "w"),
+                ("Perfil", 140, "w"), ("Status", 100, "center"),
+                ("Último acesso", 150, "center")], height=7)
+            self.users_tree.bind(
+                "<Double-1>", lambda _e: self.edit_user())
+            self.users_tree.bind(
+                "<<TreeviewSelect>>",
+                lambda _e: self._refresh_user_buttons())
+            user_buttons = tk.Frame(users_body, bg=CARD_BG)
+            user_buttons.pack(fill="x", pady=(12, 0))
+            ttk.Button(user_buttons, text="Novo usuário",
+                       style="Primary.TButton",
+                       command=self.new_user).pack(side="left")
+            ttk.Button(user_buttons, text="Editar",
+                       style="Secondary.TButton",
+                       command=self.edit_user).pack(side="left", padx=(8, 0))
+            ttk.Button(user_buttons, text="Redefinir senha",
+                       style="Secondary.TButton",
+                       command=self.reset_user_password).pack(
+                           side="left", padx=(8, 0))
+            self.user_toggle_button = ttk.Button(
+                user_buttons, text="Desativar", style="Secondary.TButton",
+                command=self.toggle_user_active)
+            self.user_toggle_button.pack(side="left", padx=(8, 0))
+            ttk.Button(user_buttons, text="Excluir",
+                       style="Danger.TButton",
+                       command=self.delete_user).pack(side="left", padx=(8, 0))
+            self.refresh_users()
+
         license_card = card(frame)
         license_card.pack(fill="x", pady=(14, 0))
         card_header(license_card, "Licença e ativação")
@@ -3426,13 +3721,14 @@ class App:
         label(reset_row,
               "Apaga clientes, veículos, agenda, ordens, orçamentos, peças "
               "e financeiro (e, se você marcar, também serviços e preços). "
-              "Mantém os dados da oficina e a licença/ativação"
+              "Mantém os dados da oficina, os usuários/senhas e a licença/ativação"
               + ("; na demonstração, os exemplos voltam."
                  if self.demo else "."),
               size=9, fg=TEXT_SECONDARY, wraplength=760).pack(
                   side="left", padx=(12, 0))
 
-        label(frame, "Dica: faça backup regularmente e guarde uma cópia fora do "
+        label(frame, "Dica: o backup inclui os usuários e senhas de acesso. Faça "
+              "backup regularmente e guarde uma cópia fora do "
               "computador (pendrive ou nuvem). A restauração substitui todos os "
               "dados atuais pelos do arquivo escolhido.",
               size=9, fg=TEXT_MUTED, bg=CONTENT_BG, wraplength=960).pack(
@@ -3440,6 +3736,148 @@ class App:
         label(frame, f"C4 Auto Center v{__version__} — Python + SQLite, "
               "funciona 100% offline.", size=9, fg=TEXT_MUTED,
               bg=CONTENT_BG).pack(anchor="w", pady=(6, 0))
+
+    # ---------- usuários e acesso (CRUD, só administrador) ----------
+    def refresh_users(self):
+        tree = getattr(self, "users_tree", None)
+        if not tree:
+            return
+        selected = selected_id(tree)
+        for item in tree.get_children():
+            tree.delete(item)
+        users = self.db.list_users()
+        for user in users:
+            last = user.get("last_login_at") or ""
+            last_text = (f"{format_date_br(last[:10])} {last[11:16]}"
+                         if len(last) >= 16 else "Nunca entrou")
+            add_row(tree, str(user["id"]), (
+                user["name"], user["username"], user["role_label"],
+                "Ativo" if user["active"] else "Inativo", last_text),
+                status="ativo" if user["active"] else "inativo")
+        set_empty(tree, "" if users else "Nenhum usuário cadastrado.")
+        if selected and tree.exists(str(selected)):
+            tree.selection_set(str(selected))
+        self._refresh_user_buttons()
+
+    def _refresh_user_buttons(self):
+        button = getattr(self, "user_toggle_button", None)
+        tree = getattr(self, "users_tree", None)
+        if not button or not tree:
+            return
+        user_id = selected_id(tree)
+        user = self.db.get_user(user_id) if user_id else None
+        button.configure(
+            text="Ativar" if user and not user["active"] else "Desativar")
+
+    def _selected_user(self, action="esta ação"):
+        user_id = selected_id(self.users_tree) if self.users_tree else None
+        if not user_id:
+            messagebox.showwarning(
+                "Usuários e acesso",
+                f"Selecione um usuário na tabela para {action}.",
+                parent=self.root)
+            return None
+        return self.db.get_user(user_id)
+
+    _ROLE_BY_LABEL = {"Administrador": "admin", "Usuário": "usuario"}
+
+    def new_user(self):
+        def submit(data):
+            self.db.create_user(
+                self.current_user["id"], data["name"], data["username"],
+                data["password"], data["password_confirm"],
+                role=self._ROLE_BY_LABEL[data["role"]])
+        result = self.ask("Novo usuário", [
+            ("name", "Nome da pessoa", "text", None),
+            ("username", "Usuário (ex.: carlos.silva)", "text", None),
+            ("role", "Perfil", "combo", ["Usuário", "Administrador"]),
+            ("password", "Senha (mínimo 6)", "password", None),
+            ("password_confirm", "Confirmar senha", "password", None),
+        ], initial={"role": "Usuário"}, on_submit=submit)
+        if result:
+            self.refresh_users()
+            messagebox.showinfo(
+                "Usuários e acesso",
+                "Usuário criado. Ele já pode entrar com o usuário e a "
+                "senha definidos.", parent=self.root)
+
+    def edit_user(self):
+        user = self._selected_user("editar")
+        if not user:
+            return
+
+        def submit(data):
+            updated = self.db.update_user(
+                self.current_user["id"], user["id"], data["name"],
+                data["username"], self._ROLE_BY_LABEL[data["role"]])
+            if updated["id"] == self.current_user["id"]:
+                self.current_user = updated
+                self.refresh_user_box()
+        result = self.ask("Editar usuário", [
+            ("name", "Nome da pessoa", "text", None),
+            ("username", "Usuário (ex.: carlos.silva)", "text", None),
+            ("role", "Perfil", "combo", ["Usuário", "Administrador"]),
+        ], initial={"name": user["name"], "username": user["username"],
+                    "role": user["role_label"]}, on_submit=submit)
+        if result:
+            self.refresh_users()
+
+    def reset_user_password(self):
+        user = self._selected_user("redefinir a senha")
+        if not user:
+            return
+
+        def submit(data):
+            self.db.reset_user_password(
+                self.current_user["id"], user["id"], data["password"],
+                data["password_confirm"])
+        result = self.ask(f"Redefinir senha de {user['name']}", [
+            ("password", "Nova senha (mínimo 6)", "password", None),
+            ("password_confirm", "Confirmar nova senha", "password", None),
+        ], on_submit=submit)
+        if result:
+            messagebox.showinfo(
+                "Usuários e acesso",
+                f"Senha de {user['name']} redefinida. Avise a pessoa "
+                "para entrar com a senha nova.", parent=self.root)
+
+    def toggle_user_active(self):
+        user = self._selected_user("ativar ou desativar")
+        if not user:
+            return
+        verb = "desativar" if user["active"] else "ativar"
+        if not messagebox.askyesno(
+                "Usuários e acesso",
+                f"Deseja {verb} o usuário {user['name']} "
+                f"({user['username']})?"
+                + ("\n\nEle não conseguirá mais entrar até ser reativado."
+                   if user["active"] else
+                   "\n\nEle voltará a conseguir entrar."),
+                parent=self.root):
+            return
+
+        def toggle():
+            self.db.set_user_active(
+                self.current_user["id"], user["id"], not user["active"])
+            self.refresh_users()
+        self.guard(toggle)
+
+    def delete_user(self):
+        user = self._selected_user("excluir")
+        if not user:
+            return
+        if not messagebox.askyesno(
+                "Excluir usuário",
+                f"Excluir de vez o usuário {user['name']} "
+                f"({user['username']})?\n\n"
+                "Ele perde o acesso imediatamente. Se a pessoa pode "
+                "voltar, prefira Desativar.", parent=self.root):
+            return
+
+        def delete():
+            self.db.delete_user(self.current_user["id"], user["id"])
+            self.refresh_users()
+        self.guard(delete)
 
     def refresh_settings_license(self):
         if not hasattr(self, "license_status_label"):
@@ -3505,8 +3943,9 @@ class App:
                 "Isto apaga TODOS os clientes, veículos, agendamentos, "
                 "ordens de serviço, orçamentos, peças e contas do "
                 "financeiro.\n\n"
-                "Continuam salvos: os dados da oficina e a sua "
-                "licença/ativação (o prazo do teste também não muda).\n\n"
+                "Continuam salvos: os dados da oficina, os usuários e "
+                "senhas de acesso e a sua licença/ativação (o prazo do "
+                "teste também não muda).\n\n"
                 "Se quiser guardar o que existe hoje, faça um backup antes.")
         label(body, explanation, size=10, fg=TEXT_SECONDARY,
               wraplength=520).pack(anchor="w", pady=(6, 14))
@@ -3676,8 +4115,23 @@ class App:
             self.sidebar_workshop.config(
                 text=settings.get("workshop_name") or "Minha oficina")
             self.refresh_all()
-            messagebox.showinfo("Restaurar backup", "Backup restaurado com sucesso.",
-                                parent=self.root)
+            messagebox.showinfo(
+                "Restaurar backup",
+                "Backup restaurado com sucesso. Os usuários e senhas "
+                "passaram a ser os do backup restaurado.",
+                parent=self.root)
+            if not self.demo:
+                # O backup pode ser antigo (sem usuários) ou de outra
+                # base: se a sessão atual não existe mais nele, volta
+                # para o login (ou para criar o administrador).
+                current = (self.db.get_user(self.current_user["id"])
+                           if self.current_user else None)
+                if (not current or not current["active"]
+                        or current["role"] != "admin"):
+                    self.logout()
+                else:
+                    self.current_user = current
+                    self.refresh_user_box()
         self.guard(restore)
 
 

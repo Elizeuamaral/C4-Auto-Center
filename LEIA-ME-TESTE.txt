@@ -1,8 +1,10 @@
-C4 AUTO CENTER v0.5.1 - INSTALAR, ABRIR, TESTAR E ATIVAR NO WINDOWS
+C4 AUTO CENTER v0.6.0 - INSTALAR, ABRIR, TESTAR E ATIVAR NO WINDOWS
 ================================================================
 
 INSTALACAO (recomendado): de duplo clique em
-"C4-Auto-Center-Instalador-v0.5.1.exe". Ele instala o sistema, cria o
+"C4-Auto-Center-Instalador-v0.5.1.exe" (instalador mais recente; a
+v0.6.0 chega como atualizacao .c4update, sem desinstalar). Ele instala
+o sistema, cria o
 icone "C4 Auto Center" na AREA DE TRABALHO e no menu Iniciar e ja traz
 tudo que o sistema precisa - voce nao precisa instalar mais nada.
 Nao pede senha de administrador.
@@ -81,6 +83,30 @@ gerenciador "py", sem nenhum Python dentro dele - e o erro
 
 Se aparecer qualquer outra mensagem de erro, tire um print da
 janela e envie para o vendedor.
+
+LOGIN E USUARIOS (v0.6.0):
+- Ao abrir o sistema real, aparece a tela de LOGIN: usuario e senha.
+- Na primeira abertura apos atualizar (ou numa instalacao nova), o
+  sistema pede para CRIAR O USUARIO ADMINISTRADOR (nome, usuario,
+  senha e confirmacao) antes de entrar. Nao existe usuario nem senha
+  de fabrica: guarde bem essa senha. Seus dados sao mantidos.
+- O administrador cria os acessos da equipe em Configuracoes >
+  "Usuarios e acesso": Novo usuario, Editar, Redefinir senha,
+  Ativar/Desativar e Excluir. Perfil Usuario usa os modulos do dia a
+  dia, sem Configuracoes; perfil Administrador ve tudo.
+- No menu lateral aparece quem esta logado, com "Sair / trocar
+  usuario". A demonstracao continua abrindo sem login.
+- Esqueceu a senha? Outro administrador redefine em Configuracoes >
+  Usuarios e acesso. Sem outro administrador, fale com o vendedor
+  (a recuperacao usa o backup do banco).
+
+NOVIDADES DA v0.6.0:
+- Login com usuarios criados pelo administrador, como acima.
+- Esta versao e aplicada como atualizacao sobre a v0.5.1/v0.5.0 ja
+  instalada, sem desinstalar e sem perder dados nem ativacao:
+  Configuracoes > "Atualizacao do sistema" > "Aplicar
+  atualizacao..." e selecione o arquivo .c4update recebido. Feche e
+  abra de novo pelo icone; na primeira abertura, crie o administrador.
 
 NOVIDADES DA v0.5.1:
 - No detalhe da ordem de servico, o botao inferior agora e apenas

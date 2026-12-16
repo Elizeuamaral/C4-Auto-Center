@@ -5,10 +5,15 @@ ser testada sem GUI. Valores monetários são guardados em centavos (inteiros).
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import os
+import re
+import secrets
 import shutil
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from .utils import (
     ValidationError,
@@ -133,7 +138,52 @@ CREATE TABLE IF NOT EXISTS receivables (
     due_date TEXT, paid_at TEXT, payment_method TEXT DEFAULT '',
     status TEXT NOT NULL DEFAULT 'aberto'
 );
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    username TEXT NOT NULL,
+    username_norm TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'usuario' CHECK (role IN ('admin', 'usuario')),
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    last_login_at TEXT
+);
 """
+
+USER_ROLE_LABELS = {"admin": "Administrador", "usuario": "Usuário"}
+# PBKDF2-HMAC-SHA256: iterações alinhadas à recomendação atual da OWASP
+# para esse algoritmo. A senha nunca é guardada em texto puro: só o
+# resultado com salt aleatório exclusivo de cada usuário.
+PASSWORD_ITERATIONS = 600_000
+PASSWORD_MIN_LENGTH = 6
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,30}$")
+
+
+def hash_password(password: str) -> str:
+    """Gera o registro seguro da senha (algoritmo$iterações$salt$hash)."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", str(password).encode("utf-8"), salt, PASSWORD_ITERATIONS)
+    return "pbkdf2-sha256${}${}${}".format(
+        PASSWORD_ITERATIONS,
+        base64.b64encode(salt).decode("ascii"),
+        base64.b64encode(digest).decode("ascii"))
+
+
+def verify_password(password: str, stored: str) -> bool:
+    """Confere a senha em tempo constante, sem revelar o motivo da falha."""
+    try:
+        algorithm, iterations, salt_b64, digest_b64 = str(stored).split("$", 3)
+        if algorithm != "pbkdf2-sha256":
+            return False
+        salt = base64.b64decode(salt_b64)
+        expected = base64.b64decode(digest_b64)
+        candidate = hashlib.pbkdf2_hmac(
+            "sha256", str(password).encode("utf-8"), salt, int(iterations))
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(candidate, expected)
 
 
 def data_folder() -> str:
@@ -222,6 +272,205 @@ class Database:
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, str(value or "")),
             )
+        self.conn.commit()
+
+    # ---------- usuários e acesso (login) ----------
+    @staticmethod
+    def _public_user(row):
+        if not row:
+            return None
+        user = dict(row)
+        user.pop("password_hash", None)
+        user.pop("username_norm", None)
+        user["active"] = bool(user.get("active"))
+        user["role_label"] = USER_ROLE_LABELS.get(user.get("role"), user.get("role"))
+        return user
+
+    @staticmethod
+    def _validate_user_fields(name, username, role):
+        name = Database._require(name, "o nome da pessoa", "name")
+        username = Database._require(username, "o nome de usuário", "username")
+        if not _USERNAME_RE.match(username):
+            raise ValidationError(
+                "Usuário: use de 3 a 30 caracteres, só letras, números, "
+                "ponto, traço ou sublinhado, sem espaços. Ex.: carlos.silva",
+                field="username")
+        if role not in USER_ROLE_LABELS:
+            raise ValidationError(
+                "Perfil: escolha Administrador ou Usuário.", field="role")
+        return name, username, role
+
+    @staticmethod
+    def _validate_password(password, confirmation):
+        password = "" if password is None else str(password)
+        confirmation = "" if confirmation is None else str(confirmation)
+        if len(password) < PASSWORD_MIN_LENGTH:
+            raise ValidationError(
+                f"Senha: use pelo menos {PASSWORD_MIN_LENGTH} caracteres. "
+                "Ex.: uma palavra conhecida + números.", field="password")
+        if password != confirmation:
+            raise ValidationError(
+                "Confirmar senha: as senhas não conferem. Digite a mesma "
+                "senha nos dois campos.", field="password_confirm")
+        return password
+
+    def has_users(self) -> bool:
+        return bool(self._one("SELECT COUNT(*) AS n FROM users")["n"])
+
+    def list_users(self):
+        return [self._public_user(row) for row in self._rows(
+            "SELECT * FROM users ORDER BY active DESC, role, name COLLATE NOCASE")]
+
+    def get_user(self, user_id):
+        return self._public_user(
+            self._one("SELECT * FROM users WHERE id=?", (user_id,)))
+
+    def _require_admin(self, actor_id):
+        actor = self._one("SELECT * FROM users WHERE id=?", (actor_id,))
+        if not actor or not actor["active"] or actor["role"] != "admin":
+            raise ValidationError(
+                "Somente um administrador ativo pode gerenciar usuários.")
+        return actor
+
+    def _check_username_free(self, username, exclude_id=None):
+        row = self._one(
+            "SELECT id FROM users WHERE username_norm=?",
+            (username.casefold(),))
+        if row and row["id"] != exclude_id:
+            raise ValidationError(
+                f"Usuário: '{username}' já está em uso. Escolha outro nome "
+                "de usuário (maiúsculas e minúsculas contam como o mesmo).",
+                field="username")
+
+    def _active_admin_count(self):
+        return self._one(
+            "SELECT COUNT(*) AS n FROM users"
+            " WHERE role='admin' AND active=1")["n"]
+
+    def create_first_admin(self, name, username, password, confirmation):
+        """Primeira abertura: cria o administrador. Sem senha de fábrica."""
+        if self.has_users():
+            raise ValidationError(
+                "O usuário administrador já foi criado. Entre com usuário "
+                "e senha; novos usuários são criados em Configurações.")
+        name, username, _role = self._validate_user_fields(
+            name, username, "admin")
+        password = self._validate_password(password, confirmation)
+        cur = self.conn.execute(
+            "INSERT INTO users (name, username, username_norm, password_hash,"
+            " role, active) VALUES (?, ?, ?, ?, 'admin', 1)",
+            (name, username, username.casefold(), hash_password(password)))
+        self.conn.commit()
+        return self.get_user(cur.lastrowid)
+
+    def authenticate(self, username, password):
+        """Login. Erro genérico para usuário inexistente/senha errada."""
+        username = str(username or "").strip()
+        if not username:
+            raise ValidationError("Informe o usuário.", field="username")
+        if not password:
+            raise ValidationError("Informe a senha.", field="password")
+        row = self._one(
+            "SELECT * FROM users WHERE username_norm=?",
+            (username.casefold(),))
+        if not row or not verify_password(password, row["password_hash"]):
+            raise ValidationError(
+                "Usuário ou senha incorretos. Confira e tente de novo.",
+                field="password")
+        if not row["active"]:
+            raise ValidationError(
+                "Este usuário está desativado. Peça a um administrador "
+                "para reativar o acesso.", field="username")
+        self.conn.execute(
+            "UPDATE users SET last_login_at=? WHERE id=?",
+            (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), row["id"]))
+        self.conn.commit()
+        return self.get_user(row["id"])
+
+    def create_user(self, actor_id, name, username, password, confirmation,
+                    role="usuario"):
+        self._require_admin(actor_id)
+        name, username, role = self._validate_user_fields(name, username, role)
+        self._check_username_free(username)
+        password = self._validate_password(password, confirmation)
+        cur = self.conn.execute(
+            "INSERT INTO users (name, username, username_norm, password_hash,"
+            " role, active) VALUES (?, ?, ?, ?, ?, 1)",
+            (name, username, username.casefold(), hash_password(password), role))
+        self.conn.commit()
+        return self.get_user(cur.lastrowid)
+
+    def update_user(self, actor_id, user_id, name, username, role):
+        self._require_admin(actor_id)
+        current = self._one("SELECT * FROM users WHERE id=?", (user_id,))
+        if not current:
+            raise ValidationError("Usuário não encontrado.")
+        name, username, role = self._validate_user_fields(name, username, role)
+        self._check_username_free(username, exclude_id=user_id)
+        if actor_id == user_id and role != current["role"]:
+            raise ValidationError(
+                "Você não pode mudar o seu próprio perfil. Peça a outro "
+                "administrador.", field="role")
+        if (current["role"] == "admin" and current["active"]
+                and role != "admin" and self._active_admin_count() <= 1):
+            raise ValidationError(
+                "Este é o último administrador ativo: o perfil não pode "
+                "ser rebaixado. Crie ou ative outro administrador antes.",
+                field="role")
+        self.conn.execute(
+            "UPDATE users SET name=?, username=?, username_norm=?, role=?"
+            " WHERE id=?",
+            (name, username, username.casefold(), role, user_id))
+        self.conn.commit()
+        return self.get_user(user_id)
+
+    def reset_user_password(self, actor_id, user_id, password, confirmation):
+        self._require_admin(actor_id)
+        if not self._one("SELECT id FROM users WHERE id=?", (user_id,)):
+            raise ValidationError("Usuário não encontrado.")
+        password = self._validate_password(password, confirmation)
+        self.conn.execute(
+            "UPDATE users SET password_hash=? WHERE id=?",
+            (hash_password(password), user_id))
+        self.conn.commit()
+        return self.get_user(user_id)
+
+    def set_user_active(self, actor_id, user_id, active):
+        self._require_admin(actor_id)
+        current = self._one("SELECT * FROM users WHERE id=?", (user_id,))
+        if not current:
+            raise ValidationError("Usuário não encontrado.")
+        active = bool(active)
+        if actor_id == user_id and not active:
+            raise ValidationError(
+                "Você não pode desativar o seu próprio usuário. Peça a "
+                "outro administrador.")
+        if (not active and current["role"] == "admin" and current["active"]
+                and self._active_admin_count() <= 1):
+            raise ValidationError(
+                "Este é o último administrador ativo: ele não pode ser "
+                "desativado. Crie ou ative outro administrador antes.")
+        self.conn.execute(
+            "UPDATE users SET active=? WHERE id=?",
+            (1 if active else 0, user_id))
+        self.conn.commit()
+        return self.get_user(user_id)
+
+    def delete_user(self, actor_id, user_id):
+        self._require_admin(actor_id)
+        current = self._one("SELECT * FROM users WHERE id=?", (user_id,))
+        if not current:
+            raise ValidationError("Usuário não encontrado.")
+        if actor_id == user_id:
+            raise ValidationError(
+                "Você não pode excluir o seu próprio usuário. Peça a "
+                "outro administrador.")
+        if (current["role"] == "admin" and current["active"]
+                and self._active_admin_count() <= 1):
+            raise ValidationError(
+                "Este é o último administrador ativo: ele não pode ser "
+                "excluído. Crie ou ative outro administrador antes.")
+        self.conn.execute("DELETE FROM users WHERE id=?", (user_id,))
         self.conn.commit()
 
     # ---------- clientes e veículos ----------
@@ -1113,7 +1362,9 @@ class Database:
 
         delete_services=False restaura o catálogo padrão de serviços;
         True exclui também serviços e preços e o catálogo fica vazio
-        (não volta sozinho ao reabrir). Não mexe no teste/ativação.
+        (não volta sozinho ao reabrir). Não mexe no teste/ativação nem
+        nos usuários/senhas de acesso (decisão v0.6.0: zerar é da base
+        da oficina, não de quem pode entrar no sistema).
         """
         tables = ["receivables", "os_items", "service_orders", "quote_items",
                   "quotes", "appointments", "vehicles", "clients", "parts",

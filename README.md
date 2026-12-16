@@ -6,7 +6,7 @@ uso apenas em computador. Funciona 100% offline, sem mensalidade de servidor.
 - **Linguagem:** Python 3 (somente biblioteca padrão — sem `pip install`)
 - **Interface:** Tkinter
 - **Banco de dados:** SQLite local, criado automaticamente na primeira execução
-- **Versão:** 0.5.1 (ordem de serviço e orçamento somente em PDF, instalador Windows com ícone e atualização assinada sem desinstalar)
+- **Versão:** 0.6.0 (login com usuários criados pelo administrador, ordem de serviço e orçamento somente em PDF, instalador Windows com ícone e atualização assinada sem desinstalar)
 
 ## Como rodar
 
@@ -16,7 +16,7 @@ Pré-requisito: Python 3.10 ou superior instalado
 
 ### Windows (instalador — recomendado)
 
-1. Baixe `C4-Auto-Center-Instalador-v0.5.1.exe` e dê duplo clique.
+1. Baixe o instalador mais recente (`C4-Auto-Center-Instalador-v0.5.1.exe`) e dê duplo clique. Versões seguintes chegam como atualização assinada `.c4update`, aplicada sem desinstalar (a v0.6.0 é entregue assim).
 2. O instalador **não pede senha de administrador**: instala em
    `%LOCALAPPDATA%\Programs\C4AutoCenter`, cria o ícone **"C4 Auto
    Center" na área de trabalho** e no menu Iniciar (com o ícone da marca),
@@ -35,7 +35,7 @@ Pré-requisito: Python 3.10 ou superior instalado
 
 ### Windows (zip — alternativa)
 
-1. Baixe e descompacte o arquivo `C4-Auto-Center-v0.5.1-Windows.zip`
+1. Baixe e descompacte o zip da versão (ex.: `C4-Auto-Center-v0.6.0-fonte-para-gerador.zip`, a pasta-fonte usada pelo vendedor para gerar a atualização)
    (ou clone este repositório). Não abra os arquivos de dentro do zip,
    sem extrair.
 2. Dê duplo clique em **"2 - ABRIR C4 Auto Center.bat"** para o uso normal,
@@ -138,7 +138,38 @@ ou ativar. Como todo sistema offline, a trava detém o uso casual; ela não
 fora do computador (pendrive ou nuvem). "Restaurar backup..." substitui os
 dados atuais pelos do arquivo escolhido.
 
-## Funcionalidades (v0.5.1)
+## Login e usuários (v0.6.0)
+
+Ao abrir o **sistema real**, aparece a tela de **login** (usuário e senha).
+Na primeira abertura sem nenhum usuário — instalação nova ou atualização de
+quem já usava — o sistema pede para **criar o usuário administrador** (nome,
+usuário, senha e confirmação) antes de entrar; **não existe usuário nem
+senha de fábrica** e os dados já cadastrados são mantidos. Guarde a senha do
+administrador: sem outro administrador ativo, esquecê-la só se resolve com
+acesso ao banco/backup (restaurar um backup anterior ou suporte do vendedor).
+
+O administrador gerencia os acessos em **Configurações → Usuários e acesso**:
+tabela com nome, usuário, perfil, status e último acesso; **Novo usuário**,
+**Editar**, **Redefinir senha**, **Ativar/Desativar** e **Excluir** (com
+confirmação). Usuário é único sem diferenciar maiúsculas, senha mínima de 6
+caracteres com confirmação, e erro de campo não fecha o formulário nem perde
+o digitado. Proteções: ninguém exclui/desativa a si mesmo, muda o próprio
+perfil ou exclui/desativa/rebaixa o **último administrador ativo**.
+
+Perfis: **Usuário** acessa os módulos operacionais (painel, agenda, OS,
+orçamentos, serviços, clientes, peças, financeiro e relatórios), **sem
+Configurações**; **Administrador** vê tudo (usuários, licença, atualização,
+backup e começar do zero). O menu lateral mostra quem está logado e o botão
+**Sair / trocar usuário** volta ao login sem fechar o programa. Senhas são
+guardadas só como hash forte com salt por usuário (PBKDF2-HMAC-SHA256),
+nunca em texto puro. Ordem das travas: licença/teste vencido mostra a tela
+de ativação **antes** do login; a **demonstração continua sem login**
+(vitrine identificada). **Começar do zero mantém usuários e senhas** (apaga
+só a base da oficina). O **backup inclui os usuários**; restaurar um backup
+antigo sem usuários faz o sistema pedir a criação do administrador de novo,
+com os dados do backup preservados.
+
+## Funcionalidades (v0.6.0)
 
 1. **Painel do dia** — agendamentos de hoje, veículos na oficina (OS abertas),
    orçamentos aguardando aprovação, faturamento recebido no mês e alerta de
@@ -193,7 +224,9 @@ dados atuais pelos do arquivo escolhido.
    (situação atual), peças em estoque e estoque baixo (situação atual) e
    agendamentos do período. Período sem registros gera documento informando
    que não há registros.
-10. **Configurações** — dados da oficina, **licença e ativação** (status do
+10. **Configurações** (somente administrador) — dados da oficina,
+    **usuários e acesso** (CRUD de login com perfis Administrador/Usuário),
+    **licença e ativação** (status do
     teste/ativado e código da instalação), **atualização do sistema** por
     pacote assinado `.c4update` (sem desinstalar, preservando dados e
     ativação, com backup automático e reversão em caso de falha), backup
@@ -209,7 +242,10 @@ dados atuais pelos do arquivo escolhido.
     abre sem nada preenchido** (a duração preenche ao selecionar o
     serviço).
 12. **Busca global** por cliente, placa ou número da OS.
-13. **Documentos em PDF** — ordem de serviço e orçamento são gerados
+13. **Login e usuários** — tela de entrada com usuário/senha, criação do
+    administrador na primeira abertura, CRUD em Configurações → Usuários e
+    acesso, perfis com permissões, sair/trocar usuário e senhas só em hash.
+14. **Documentos em PDF** — ordem de serviço e orçamento são gerados
     somente em PDF A4 apresentável, para entregar ao cliente ou imprimir;
     a opção antiga de exportar/imprimir em HTML foi removida dos detalhes
     da OS e do orçamento.
@@ -244,6 +280,7 @@ tests/
     test_pdf_reports.py     # testes dos PDFs de OS/orçamento e relatórios
     test_license.py         # testes da trava de venda e da ativação
     test_v050.py            # validação, zerar serviços e atualização
+    test_users.py           # login, CRUD de usuários e proteções
 ```
 
 ## Testes
@@ -265,7 +302,12 @@ licença e demonstração isolada do banco real) e a v0.5.0 (mensagens de
 validação com campo e exemplo, Começar do zero excluindo ou restaurando
 serviços e preços com catálogo vazio persistente, e atualização assinada:
 aplicação preservando banco/licença, recusa de pacote adulterado, de
-outro assinante ou de versão igual/menor, e reversão em falha).
+outro assinante ou de versão igual/menor, e reversão em falha) e a v0.6.0
+(hash/salt sem senha em texto puro no banco, login certo/errado/inativo,
+unicidade de usuário sem diferenciar maiúsculas, CRUD completo, somente
+administrador gerencia, proteções de último administrador e de si mesmo,
+migração de banco da v0.5.1 com dados, começar do zero mantendo usuários e
+backup/restauração levando os usuários).
 
 ## Instalador Windows e atualização vendida
 
@@ -274,7 +316,9 @@ O instalador é gerado com NSIS a partir de `installer/C4AutoCenter.nsi`
 repositório). `installer/build_installer.py` baixa as ferramentas oficiais
 (NSIS e Python do python.org, com conferência de hash), monta a pasta do
 programa com o runtime e compila
-`C4-Auto-Center-Instalador-v0.5.1.exe`. O instalador ainda **não é
+`C4-Auto-Center-Instalador-v<versão>.exe` (a v0.6.0, a pedido do vendedor,
+não gerou instalador novo: ela chega como atualização `.c4update` gerada
+por ele no gerador, a partir da pasta-fonte entregue). O instalador ainda **não é
 assinado** — o Windows pode avisar sobre editor desconhecido
 ("Mais informações" → "Executar assim mesmo") até o vendedor decidir o
 certificado (OV) ou a Microsoft Store.
@@ -321,8 +365,37 @@ agendamento abrindo vazio e a opção de excluir também serviços e preços
 no Começar do zero. A v0.5.1 trocou o botão "Exportar/imprimir (HTML)" do
 detalhe da OS por **"Gerar PDF"** (e removeu o HTML também do detalhe do
 orçamento), como primeira atualização de teste sobre a v0.5.0 instalada.
+A v0.6.0 adicionou login com CRUD de usuários pelo administrador e foi
+preparada como pasta-fonte para o vendedor gerar ele mesmo o pacote
+`.c4update` no gerador dele (sem instalador novo).
 
 ## Changelog
+
+### v0.6.0 — Login e CRUD de usuários
+- **Tela de login** ao abrir o sistema real: marca C4, usuário e senha
+  mascarada (mostrar/ocultar), Enter entra, erro claro sem fechar
+  ("Usuário ou senha incorretos") e usuário inativo não entra
+- **Primeira abertura sem usuários** (instalação nova ou atualização):
+  tela "Criar usuário administrador" antes de entrar, sem usuário/senha
+  de fábrica e mantendo os dados existentes
+- **Configurações → Usuários e acesso** (somente administrador): tabela
+  (nome, usuário, perfil, status, último acesso), Novo usuário, Editar,
+  Redefinir senha, Ativar/Desativar e Excluir com confirmação; validações
+  sem fechar o formulário nem perder o digitado
+- **Senhas só em hash** PBKDF2-HMAC-SHA256 com salt por usuário e
+  comparação em tempo constante; usuário único sem diferenciar maiúsculas
+- **Proteções**: não excluir/desativar a si mesmo, não mudar o próprio
+  perfil e não excluir/desativar/rebaixar o último administrador ativo;
+  somente administrador gerencia usuários (também na camada de dados)
+- **Perfis**: Usuário usa os módulos operacionais sem Configurações;
+  Administrador vê tudo. Menu lateral mostra quem está logado, com
+  **Sair / trocar usuário** voltando ao login sem fechar o programa
+- Licença vencida continua antes do login; demonstração sem login;
+  **Começar do zero mantém usuários/senhas**; backup inclui usuários e
+  restaurar backup antigo sem usuários pede criar o administrador
+- Entrega sem instalador novo: pasta-fonte limpa para o vendedor gerar o
+  `.c4update` no gerador dele, que passou a reconhecer a pasta extraída
+  (ou a pasta-mãe), ler a versão do código e conferir antes de gerar
 
 ### v0.5.1 — Ordem de serviço em PDF (atualização de teste)
 - No detalhe da ordem de serviço, o botão inferior
@@ -461,4 +534,5 @@ orçamento), como primeira atualização de teste sobre a v0.5.0 instalada.
 - [x] Instalador Windows com ícone na área de trabalho — v0.5.0 (sem assinatura digital ainda)
 - [x] Atualização por pacote assinado sem desinstalar — v0.5.0
 - [x] OS e orçamento somente em PDF (sem HTML) — v0.5.1
+- [x] Login e CRUD de usuários pelo administrador — v0.6.0
 - [ ] Assinatura do instalador (certificado OV ou Microsoft Store)
