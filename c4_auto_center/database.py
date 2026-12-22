@@ -6,6 +6,7 @@ ser testada sem GUI. Valores monetários são guardados em centavos (inteiros).
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import os
@@ -13,6 +14,8 @@ import re
 import secrets
 import shutil
 import sqlite3
+import tempfile
+from urllib.parse import quote as _url_quote
 from datetime import date, datetime, timedelta
 
 from .utils import (
@@ -151,6 +154,78 @@ CREATE TABLE IF NOT EXISTS users (
 );
 """
 
+
+# Estrutura obrigatória de um backup restaurável (C1): tabela ->
+# {coluna: tipo declarado}. A tabela users é opcional na leitura porque
+# backups anteriores à v0.6.0 não a têm; nesse caso ela é criada na
+# restauração e o sistema pede a criação do administrador, como já
+# acontecia. Se users existir, precisa estar completa.
+_BACKUP_SCHEMA = {
+    "settings": {"key": "TEXT", "value": "TEXT"},
+    "clients": {"id": "INTEGER", "name": "TEXT", "phone": "TEXT",
+                "email": "TEXT", "document": "TEXT", "address": "TEXT",
+                "notes": "TEXT", "created_at": "TEXT"},
+    "vehicles": {"id": "INTEGER", "client_id": "INTEGER", "plate": "TEXT",
+                 "brand": "TEXT", "model": "TEXT", "year": "INTEGER",
+                 "color": "TEXT", "km": "INTEGER"},
+    "services": {"id": "INTEGER", "name": "TEXT", "category": "TEXT",
+                 "price_cents": "INTEGER", "duration_min": "INTEGER",
+                 "description": "TEXT", "active": "INTEGER"},
+    "parts": {"id": "INTEGER", "name": "TEXT", "code": "TEXT",
+              "cost_cents": "INTEGER", "sale_cents": "INTEGER",
+              "stock": "INTEGER", "min_stock": "INTEGER"},
+    "appointments": {"id": "INTEGER", "client_id": "INTEGER",
+                     "vehicle_id": "INTEGER", "service_id": "INTEGER",
+                     "date": "TEXT", "time": "TEXT",
+                     "duration_min": "INTEGER", "responsible": "TEXT",
+                     "status": "TEXT", "notes": "TEXT",
+                     "service_order_id": "INTEGER"},
+    "quotes": {"id": "INTEGER", "client_id": "INTEGER",
+               "vehicle_id": "INTEGER", "status": "TEXT",
+               "valid_until": "TEXT", "discount_cents": "INTEGER",
+               "notes": "TEXT", "created_at": "TEXT",
+               "service_order_id": "INTEGER"},
+    "quote_items": {"id": "INTEGER", "quote_id": "INTEGER",
+                    "service_id": "INTEGER", "description": "TEXT",
+                    "qty": "REAL", "unit_cents": "INTEGER"},
+    "service_orders": {"id": "INTEGER", "client_id": "INTEGER",
+                       "vehicle_id": "INTEGER", "status": "TEXT",
+                       "opened_at": "TEXT", "delivered_at": "TEXT",
+                       "km": "INTEGER", "mechanic": "TEXT",
+                       "problem": "TEXT", "diagnosis": "TEXT",
+                       "discount_cents": "INTEGER",
+                       "appointment_id": "INTEGER", "quote_id": "INTEGER"},
+    "os_items": {"id": "INTEGER", "os_id": "INTEGER", "kind": "TEXT",
+                 "ref_id": "INTEGER", "description": "TEXT",
+                 "qty": "REAL", "unit_cents": "INTEGER"},
+    "receivables": {"id": "INTEGER", "os_id": "INTEGER",
+                    "description": "TEXT", "amount_cents": "INTEGER",
+                    "due_date": "TEXT", "paid_at": "TEXT",
+                    "payment_method": "TEXT", "status": "TEXT"},
+    "users": {"id": "INTEGER", "name": "TEXT", "username": "TEXT",
+              "username_norm": "TEXT", "password_hash": "TEXT",
+              "role": "TEXT", "active": "INTEGER", "created_at": "TEXT",
+              "last_login_at": "TEXT"},
+}
+_BACKUP_OPTIONAL_TABLES = {"users"}
+# Chaves estrangeiras obrigatórias: tabela -> {(coluna, tabela_destino)}.
+_BACKUP_FOREIGN_KEYS = {
+    "vehicles": {("client_id", "clients")},
+    "appointments": {("client_id", "clients"), ("vehicle_id", "vehicles"),
+                     ("service_id", "services")},
+    "quotes": {("client_id", "clients"), ("vehicle_id", "vehicles")},
+    "quote_items": {("quote_id", "quotes"), ("service_id", "services")},
+    "service_orders": {("client_id", "clients"),
+                       ("vehicle_id", "vehicles")},
+    "os_items": {("os_id", "service_orders")},
+    "receivables": {("os_id", "service_orders")},
+}
+# Colunas que precisam de índice único (placa e usuário sem duplicar).
+_BACKUP_UNIQUE_COLUMNS = {"vehicles": "plate", "users": "username_norm"}
+# O sistema nunca gravou PRAGMA user_version: todo backup legítimo tem
+# 0. Valor maior indica banco de versão mais nova/incompatível.
+_BACKUP_USER_VERSION = 0
+
 USER_ROLE_LABELS = {"admin": "Administrador", "usuario": "Usuário"}
 # PBKDF2-HMAC-SHA256: iterações alinhadas à recomendação atual da OWASP
 # para esse algoritmo. A senha nunca é guardada em texto puro: só o
@@ -209,6 +284,8 @@ def demo_db_path() -> str:
 
 class Database:
     def __init__(self, path: str | None = None):
+        self._tx_depth = 0
+        self._tx_counter = 0
         self.path = path or default_db_path()
         if self.path != ":memory:":
             os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
@@ -219,6 +296,62 @@ class Database:
 
     def close(self):
         self.conn.close()
+
+    def _commit(self):
+        """Confirma a gravação, exceto dentro de operação composta.
+
+        Dentro de _atomic(), quem confirma é a operação de fora, no
+        final: um commit interno confirmaria gravações parciais e
+        impediria o rollback se uma etapa seguinte falhasse (A1).
+        """
+        if self._tx_depth == 0:
+            self.conn.commit()
+
+    @contextlib.contextmanager
+    def _atomic(self):
+        """Transação única e reentrante para operações compostas (A1).
+
+        A operação de fora abre BEGIN IMMEDIATE e só confirma no fim;
+        qualquer exceção desfaz tudo (rollback). Operações compostas
+        chamadas por dentro usam SAVEPOINT: se a de dentro falhar, só
+        ela é desfeita, e a de fora decide se continua ou aborta.
+        """
+        if self._tx_depth > 0:
+            self._tx_counter += 1
+            savepoint = f"c4_sp_{self._tx_counter}"
+            self.conn.execute(f"SAVEPOINT {savepoint}")
+            self._tx_depth += 1
+            try:
+                yield
+            except BaseException:
+                self.conn.execute(f"ROLLBACK TO {savepoint}")
+                self.conn.execute(f"RELEASE {savepoint}")
+                raise
+            else:
+                self.conn.execute(f"RELEASE {savepoint}")
+            finally:
+                self._tx_depth -= 1
+            return
+        if self.conn.in_transaction:
+            # Transação esquecida por uma gravação simples que falhou no
+            # meio: descartar, para ela não ser confirmada junto com a
+            # operação composta seguinte.
+            self.conn.rollback()
+        self.conn.execute("BEGIN IMMEDIATE")
+        self._tx_depth = 1
+        try:
+            yield
+        except BaseException:
+            self.conn.rollback()
+            raise
+        else:
+            try:
+                self.conn.commit()
+            except BaseException:
+                self.conn.rollback()
+                raise
+        finally:
+            self._tx_depth = 0
 
     def _init_schema(self):
         self.conn.executescript(SCHEMA)
@@ -243,7 +376,7 @@ class Database:
             self.conn.execute(
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value)
             )
-        self.conn.commit()
+        self._commit()
 
     # ---------- helpers ----------
     def _rows(self, sql, params=()):
@@ -272,7 +405,7 @@ class Database:
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, str(value or "")),
             )
-        self.conn.commit()
+        self._commit()
 
     # ---------- usuários e acesso (login) ----------
     @staticmethod
@@ -360,7 +493,7 @@ class Database:
             "INSERT INTO users (name, username, username_norm, password_hash,"
             " role, active) VALUES (?, ?, ?, ?, 'admin', 1)",
             (name, username, username.casefold(), hash_password(password)))
-        self.conn.commit()
+        self._commit()
         return self.get_user(cur.lastrowid)
 
     def authenticate(self, username, password):
@@ -384,7 +517,7 @@ class Database:
         self.conn.execute(
             "UPDATE users SET last_login_at=? WHERE id=?",
             (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), row["id"]))
-        self.conn.commit()
+        self._commit()
         return self.get_user(row["id"])
 
     def create_user(self, actor_id, name, username, password, confirmation,
@@ -397,7 +530,7 @@ class Database:
             "INSERT INTO users (name, username, username_norm, password_hash,"
             " role, active) VALUES (?, ?, ?, ?, ?, 1)",
             (name, username, username.casefold(), hash_password(password), role))
-        self.conn.commit()
+        self._commit()
         return self.get_user(cur.lastrowid)
 
     def update_user(self, actor_id, user_id, name, username, role):
@@ -421,7 +554,7 @@ class Database:
             "UPDATE users SET name=?, username=?, username_norm=?, role=?"
             " WHERE id=?",
             (name, username, username.casefold(), role, user_id))
-        self.conn.commit()
+        self._commit()
         return self.get_user(user_id)
 
     def reset_user_password(self, actor_id, user_id, password, confirmation):
@@ -432,7 +565,7 @@ class Database:
         self.conn.execute(
             "UPDATE users SET password_hash=? WHERE id=?",
             (hash_password(password), user_id))
-        self.conn.commit()
+        self._commit()
         return self.get_user(user_id)
 
     def set_user_active(self, actor_id, user_id, active):
@@ -453,7 +586,7 @@ class Database:
         self.conn.execute(
             "UPDATE users SET active=? WHERE id=?",
             (1 if active else 0, user_id))
-        self.conn.commit()
+        self._commit()
         return self.get_user(user_id)
 
     def delete_user(self, actor_id, user_id):
@@ -471,7 +604,7 @@ class Database:
                 "Este é o último administrador ativo: ele não pode ser "
                 "excluído. Crie ou ative outro administrador antes.")
         self.conn.execute("DELETE FROM users WHERE id=?", (user_id,))
-        self.conn.commit()
+        self._commit()
 
     # ---------- clientes e veículos ----------
     def create_client(self, name, phone="", email="", document="", address="", notes=""):
@@ -481,7 +614,7 @@ class Database:
             " VALUES (?, ?, ?, ?, ?, ?)",
             (name, phone.strip(), email.strip(), document.strip(), address.strip(), notes.strip()),
         )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def update_client(self, client_id, name, phone="", email="", document="", address="", notes=""):
@@ -492,9 +625,14 @@ class Database:
             (name, phone.strip(), email.strip(), document.strip(), address.strip(),
              notes.strip(), client_id),
         )
-        self.conn.commit()
+        self._commit()
 
     def delete_client(self, client_id):
+        """Exclui cliente e veículos atomicamente (tudo ou nada)."""
+        with self._atomic():
+            return self._delete_client(client_id)
+
+    def _delete_client(self, client_id):
         used = self._one(
             "SELECT (SELECT COUNT(*) FROM service_orders WHERE client_id=?) +"
             " (SELECT COUNT(*) FROM appointments WHERE client_id=?) +"
@@ -508,7 +646,7 @@ class Database:
             )
         self.conn.execute("DELETE FROM vehicles WHERE client_id=?", (client_id,))
         self.conn.execute("DELETE FROM clients WHERE id=?", (client_id,))
-        self.conn.commit()
+        self._commit()
 
     def list_clients(self, search=""):
         sql = """
@@ -551,7 +689,7 @@ class Database:
             (client_id, plate, brand.strip(), model.strip(), year or None,
              color.strip(), int(km or 0)),
         )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def update_vehicle(self, vehicle_id, plate, brand="", model="", year=None, color="", km=0):
@@ -566,7 +704,7 @@ class Database:
             (plate, brand.strip(), model.strip(), year or None, color.strip(),
              int(km or 0), vehicle_id),
         )
-        self.conn.commit()
+        self._commit()
 
     def delete_vehicle(self, vehicle_id):
         used = self._one(
@@ -579,7 +717,7 @@ class Database:
                 "Este veículo já tem agendamentos ou ordens de serviço e não pode ser excluído."
             )
         self.conn.execute("DELETE FROM vehicles WHERE id=?", (vehicle_id,))
-        self.conn.commit()
+        self._commit()
 
     def list_vehicles(self, client_id=None):
         sql = ("SELECT v.*, c.name AS client_name FROM vehicles v"
@@ -617,7 +755,7 @@ class Database:
             (name, category.strip() or "Geral", int(price_cents), int(duration_min or 60),
              description.strip()),
         )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def update_service(self, service_id, name, category="Geral", price_cents=0,
@@ -631,11 +769,11 @@ class Database:
             (name, category.strip() or "Geral", int(price_cents), int(duration_min or 60),
              description.strip(), service_id),
         )
-        self.conn.commit()
+        self._commit()
 
     def delete_service(self, service_id):
         self.conn.execute("UPDATE services SET active=0 WHERE id=?", (service_id,))
-        self.conn.commit()
+        self._commit()
 
     def list_services(self, search=""):
         sql = "SELECT * FROM services WHERE active=1"
@@ -675,7 +813,7 @@ class Database:
             " VALUES (?, ?, ?, ?, ?, ?)",
             (name, code.strip(), int(cost_cents), int(sale_cents), int(stock), int(min_stock)),
         )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def update_part(self, part_id, name, code="", cost_cents=0, sale_cents=0, stock=0, min_stock=0):
@@ -690,11 +828,11 @@ class Database:
             (name, code.strip(), int(cost_cents), int(sale_cents), int(stock),
              int(min_stock), part_id),
         )
-        self.conn.commit()
+        self._commit()
 
     def delete_part(self, part_id):
         self.conn.execute("DELETE FROM parts WHERE id=?", (part_id,))
-        self.conn.commit()
+        self._commit()
 
     def list_parts(self, search=""):
         sql = "SELECT * FROM parts"
@@ -768,7 +906,7 @@ class Database:
             (client_id, vehicle_id, service_id, date_iso, time_hhmm, duration_min,
              responsible.strip(), notes.strip()),
         )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def cancel_appointment(self, appointment_id):
@@ -776,7 +914,7 @@ class Database:
             "UPDATE appointments SET status='cancelado' WHERE id=? AND status='agendado'",
             (appointment_id,),
         )
-        self.conn.commit()
+        self._commit()
 
     def list_appointments(self, start_iso=None, end_iso=None):
         sql = """SELECT a.*, c.name AS client_name, v.plate, s.name AS service_name
@@ -796,6 +934,11 @@ class Database:
         return rows
 
     def checkin_appointment(self, appointment_id):
+        """Check-in atômico: OS, item e agendamento, tudo ou nada."""
+        with self._atomic():
+            return self._checkin_appointment(appointment_id)
+
+    def _checkin_appointment(self, appointment_id):
         """Check-in do agendamento gera a ordem de serviço (coluna Aguardando)."""
         appt = self._one("SELECT * FROM appointments WHERE id=?", (appointment_id,))
         if not appt:
@@ -818,11 +961,20 @@ class Database:
             "UPDATE appointments SET status='checkin', service_order_id=? WHERE id=?",
             (os_id, appointment_id),
         )
-        self.conn.commit()
+        self._commit()
         return os_id
 
     # ---------- ordens de serviço ----------
-    def create_service_order(self, client_id, vehicle_id=None, mechanic="", problem="",
+    def create_service_order(self, client_id, vehicle_id=None, mechanic="",
+                             problem="", km=0, appointment_id=None,
+                             quote_id=None, _validate_vehicle=True):
+        with self._atomic():
+            return self._create_service_order(
+                client_id, vehicle_id, mechanic=mechanic, problem=problem,
+                km=km, appointment_id=appointment_id, quote_id=quote_id,
+                _validate_vehicle=_validate_vehicle)
+
+    def _create_service_order(self, client_id, vehicle_id=None, mechanic="", problem="",
                              km=0, appointment_id=None, quote_id=None,
                              _validate_vehicle=True):
         if not self.get_client(client_id):
@@ -835,7 +987,7 @@ class Database:
             (client_id, vehicle_id, mechanic.strip(), problem.strip(), int(km or 0),
              appointment_id, quote_id),
         )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def get_service_order(self, os_id):
@@ -886,7 +1038,7 @@ class Database:
                 os_id,
             ),
         )
-        self.conn.commit()
+        self._commit()
 
     def move_service_order(self, os_id, new_status):
         if new_status not in OS_COLUMNS:
@@ -899,7 +1051,7 @@ class Database:
         self.conn.execute(
             "UPDATE service_orders SET status=? WHERE id=?", (new_status, os_id)
         )
-        self.conn.commit()
+        self._commit()
         return new_status
 
     def advance_service_order(self, os_id, direction=1):
@@ -933,7 +1085,14 @@ class Database:
         discount = order["discount_cents"] if order else 0
         return max(0, int(round(self.os_subtotal(os_id))) - int(discount or 0))
 
-    def add_os_item(self, os_id, kind, ref_id, description, qty=1, unit_cents=0):
+    def add_os_item(self, os_id, kind, ref_id, description, qty=1,
+                    unit_cents=0):
+        """Baixa de estoque e item da OS atomicamente (tudo ou nada)."""
+        with self._atomic():
+            return self._add_os_item(os_id, kind, ref_id, description,
+                                     qty=qty, unit_cents=unit_cents)
+
+    def _add_os_item(self, os_id, kind, ref_id, description, qty=1, unit_cents=0):
         order = self.get_service_order(os_id)
         if not order:
             raise ValidationError("Ordem de serviço não encontrada.")
@@ -962,10 +1121,15 @@ class Database:
             " VALUES (?, ?, ?, ?, ?, ?)",
             (os_id, kind, ref_id, description, qty, int(unit_cents)),
         )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def remove_os_item(self, item_id):
+        """Devolução ao estoque e remoção do item, tudo ou nada."""
+        with self._atomic():
+            return self._remove_os_item(item_id)
+
+    def _remove_os_item(self, item_id):
         item = self._one("SELECT * FROM os_items WHERE id=?", (item_id,))
         if not item:
             return
@@ -975,9 +1139,14 @@ class Database:
                 (int(item["qty"]), item["ref_id"]),
             )
         self.conn.execute("DELETE FROM os_items WHERE id=?", (item_id,))
-        self.conn.commit()
+        self._commit()
 
     def deliver_service_order(self, os_id, due_days=0):
+        """Entrega atômica: cobrança, status da OS e agendamento."""
+        with self._atomic():
+            return self._deliver_service_order(os_id, due_days=due_days)
+
+    def _deliver_service_order(self, os_id, due_days=0):
         """Entrega a OS e gera a conta a receber com o total."""
         order = self.get_service_order(os_id)
         if not order:
@@ -1008,7 +1177,7 @@ class Database:
                 "UPDATE appointments SET status='concluido' WHERE id=?",
                 (order["appointment_id"],),
             )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     # ---------- orçamentos ----------
@@ -1028,7 +1197,7 @@ class Database:
             " VALUES (?, ?, ?, ?, ?)",
             (client_id, vehicle_id, valid_iso, int(discount_cents or 0), notes.strip()),
         )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def update_quote(self, quote_id, status=None, valid_until=None, discount_cents=None,
@@ -1052,14 +1221,14 @@ class Database:
                 quote_id,
             ),
         )
-        self.conn.commit()
+        self._commit()
 
     def delete_quote(self, quote_id):
         quote = self.get_quote(quote_id)
         if quote and quote["service_order_id"]:
             raise ValidationError("Orçamento já convertido em OS não pode ser excluído.")
         self.conn.execute("DELETE FROM quotes WHERE id=?", (quote_id,))
-        self.conn.commit()
+        self._commit()
 
     def get_quote(self, quote_id):
         quote = self._one(
@@ -1116,14 +1285,19 @@ class Database:
             " VALUES (?, ?, ?, ?, ?)",
             (quote_id, service_id, description, float(qty), int(unit_cents)),
         )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def remove_quote_item(self, item_id):
         self.conn.execute("DELETE FROM quote_items WHERE id=?", (item_id,))
-        self.conn.commit()
+        self._commit()
 
     def approve_quote(self, quote_id):
+        """Aprovação atômica: OS, itens e orçamento, tudo ou nada."""
+        with self._atomic():
+            return self._approve_quote(quote_id)
+
+    def _approve_quote(self, quote_id):
         """Aprovar o orçamento converte em ordem de serviço (kanban: Aguardando)."""
         quote = self.get_quote(quote_id)
         if not quote:
@@ -1152,7 +1326,7 @@ class Database:
             "UPDATE quotes SET status='aprovado', service_order_id=? WHERE id=?",
             (os_id, quote_id),
         )
-        self.conn.commit()
+        self._commit()
         return os_id
 
     # ---------- financeiro ----------
@@ -1175,7 +1349,7 @@ class Database:
             (parse_date(paid_date, "Data do pagamento", field_key="date") if paid_date else today_iso(),
              (payment_method or "Pix").strip(), receivable_id),
         )
-        self.conn.commit()
+        self._commit()
 
     def financial_summary(self, start_iso=None, end_iso=None):
         first, last = month_bounds(today_iso())
@@ -1334,31 +1508,281 @@ class Database:
             dest.close()
         return destination
 
-    def restore_from(self, source: str):
-        if not os.path.isfile(source):
-            raise ValidationError("Arquivo de backup não encontrado.")
+    # ---------- restauração segura de backup (C1) ----------
+    @staticmethod
+    def _invalid_backup(detail):
+        return ValidationError(
+            "O arquivo selecionado não é um backup válido do sistema: "
+            f"{detail}. Nada foi alterado na base atual.")
+
+    @classmethod
+    def _validate_backup_file(cls, path, require_users=False):
+        """Valida um arquivo de backup sem tocar no banco atual.
+
+        Confere assinatura SQLite, integridade física, chaves
+        estrangeiras, versão, tabelas, colunas, tipos, chaves primárias,
+        chaves estrangeiras declaradas e índices únicos obrigatórios.
+        Levanta ValidationError com o motivo; não grava nada.
+        """
         try:
-            check = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
-            tables = {r[0] for r in check.execute(
+            with open(path, "rb") as fh:
+                header = fh.read(16)
+        except OSError as exc:
+            raise cls._invalid_backup("não foi possível ler o arquivo") from exc
+        if header != b"SQLite format 3\x00":
+            raise cls._invalid_backup("o arquivo não é um banco SQLite")
+        uri = "file:" + _url_quote(os.path.abspath(path)) + "?mode=ro"
+        check = None
+        try:
+            check = sqlite3.connect(uri, uri=True)
+            integrity = [row[0] for row in
+                         check.execute("PRAGMA integrity_check")]
+            if integrity != ["ok"]:
+                raise cls._invalid_backup(
+                    "o arquivo está corrompido (integrity_check falhou)")
+            if check.execute("PRAGMA foreign_key_check").fetchall():
+                raise cls._invalid_backup(
+                    "há registros órfãos (foreign_key_check falhou)")
+            version = check.execute("PRAGMA user_version").fetchone()[0]
+            if version != _BACKUP_USER_VERSION:
+                raise cls._invalid_backup(
+                    f"versão do banco incompatível (user_version={version})")
+            encoding = check.execute("PRAGMA encoding").fetchone()[0]
+            if str(encoding).upper() != "UTF-8":
+                raise cls._invalid_backup(
+                    f"codificação incompatível ({encoding})")
+            tables = {row[0] for row in check.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
-            check.close()
-        except sqlite3.Error:
-            raise ValidationError("O arquivo selecionado não é um backup válido do sistema.")
-        required = {"clients", "vehicles", "service_orders", "settings"}
-        if not required.issubset(tables):
-            raise ValidationError("O arquivo selecionado não é um backup válido do sistema.")
-        if self.path == ":memory:":
-            raise ValidationError("Banco em memória não pode ser restaurado de arquivo.")
-        self.conn.close()
-        shutil.copyfile(source, self.path)
+            for table, columns in _BACKUP_SCHEMA.items():
+                if table not in tables:
+                    if table in _BACKUP_OPTIONAL_TABLES and not require_users:
+                        continue
+                    raise cls._invalid_backup(f"falta a tabela '{table}'")
+                info = check.execute(
+                    f"PRAGMA table_info({table})").fetchall()
+                found = {row[1]: row for row in info}
+                for column, declared in columns.items():
+                    if column not in found:
+                        raise cls._invalid_backup(
+                            f"falta a coluna '{column}' da tabela '{table}'")
+                    actual = str(found[column][2] or "").upper()
+                    if declared not in actual:
+                        raise cls._invalid_backup(
+                            f"a coluna '{column}' da tabela '{table}' tem"
+                            f" tipo incompatível ({actual or 'sem tipo'})")
+                pk_column = "key" if table == "settings" else "id"
+                if not found[pk_column][5]:
+                    raise cls._invalid_backup(
+                        f"a tabela '{table}' está sem chave primária")
+                expected_fks = _BACKUP_FOREIGN_KEYS.get(table, set())
+                if expected_fks:
+                    actual_fks = {(row[3], row[2]) for row in check.execute(
+                        f"PRAGMA foreign_key_list({table})")}
+                    if not expected_fks.issubset(actual_fks):
+                        raise cls._invalid_backup(
+                            f"a tabela '{table}' está sem as chaves"
+                            " estrangeiras obrigatórias")
+                unique_column = _BACKUP_UNIQUE_COLUMNS.get(table)
+                if unique_column:
+                    has_unique = False
+                    for index in check.execute(
+                            f"PRAGMA index_list({table})"):
+                        if not index[2]:  # não é único
+                            continue
+                        indexed = [row[2] for row in check.execute(
+                            f"PRAGMA index_info({index[1]})")]
+                        if indexed == [unique_column]:
+                            has_unique = True
+                            break
+                    if not has_unique:
+                        raise cls._invalid_backup(
+                            f"a tabela '{table}' está sem o índice único"
+                            f" de '{unique_column}'")
+                # Leitura real da tabela: página ilegível aparece aqui,
+                # antes de qualquer substituição.
+                check.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+        except ValidationError:
+            raise
+        except sqlite3.Error as exc:
+            raise cls._invalid_backup(
+                "o arquivo está corrompido ou ilegível") from exc
+        finally:
+            if check is not None:
+                check.close()
+
+    def _reopen(self):
+        """(Re)abre a conexão do banco atual e confere o resultado."""
+        self._tx_depth = 0
         self.conn = sqlite3.connect(self.path)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self._init_schema()
+        self._validate_backup_file(self.path, require_users=True)
+
+    @staticmethod
+    def _move_sidecars_aside(db_path, keep_as):
+        """Preserva -wal/-shm/-journal ao lado da cópia de segurança.
+
+        Depois de fechar a conexão eles normalmente não existem; se
+        existirem, não podem ser interpretados junto do arquivo novo.
+        """
+        for suffix in ("-wal", "-shm", "-journal"):
+            sidecar = db_path + suffix
+            if os.path.exists(sidecar):
+                os.replace(sidecar, keep_as + suffix)
+
+    def _safety_backup_path(self):
+        folder = os.path.dirname(os.path.abspath(self.path))
+        stem = os.path.splitext(os.path.basename(self.path))[0]
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        base = os.path.join(
+            folder, f"{stem}-antes-da-restauracao-{stamp}")
+        candidate = base + ".db"
+        counter = 2
+        while os.path.exists(candidate):
+            candidate = f"{base}-{counter}.db"
+            counter += 1
+        return candidate
+
+    def restore_from(self, source: str):
+        """Restaura um backup sem nunca destruir a base atual (C1).
+
+        Ordem segura: (1) copia o backup para arquivo temporário na
+        mesma pasta usando a API de backup do SQLite e valida a cópia
+        inteira; (2) prepara a cópia (cria tabelas novas, como users
+        em backup antigo) e valida de novo; (3) grava cópia de
+        segurança automática do banco atual, preservada ao lado dele;
+        (4) troca o arquivo com os.replace (atômico na mesma pasta) e
+        reabre conferindo integridade. Qualquer falha antes da troca
+        não toca na base atual; falha depois da troca recupera
+        automaticamente a cópia de segurança. Devolve o caminho da
+        cópia de segurança criada.
+        """
+        if self.path == ":memory:":
+            raise ValidationError(
+                "Banco em memória não pode ser restaurado de arquivo.")
+        if not os.path.isfile(source):
+            raise ValidationError("Arquivo de backup não encontrado.")
+        if os.path.abspath(source) == os.path.abspath(self.path):
+            raise ValidationError(
+                "O arquivo selecionado já é o banco atual do sistema. "
+                "Selecione um arquivo de backup.")
+        folder = os.path.dirname(os.path.abspath(self.path))
+        os.makedirs(folder, exist_ok=True)
+
+        candidate = None
+        try:
+            fd, candidate = tempfile.mkstemp(
+                prefix=".c4-restauracao-", suffix=".db", dir=folder)
+            os.close(fd)
+            # (1) Cópia temporária via API de backup do SQLite: lê o
+            # arquivo selecionado (inclusive WAL) sem alterá-lo.
+            source_conn = None
+            candidate_conn = None
+            try:
+                uri = ("file:" + _url_quote(os.path.abspath(source))
+                       + "?mode=ro")
+                source_conn = sqlite3.connect(uri, uri=True)
+                candidate_conn = sqlite3.connect(candidate)
+                source_conn.backup(candidate_conn)
+            except sqlite3.Error as exc:
+                raise self._invalid_backup(
+                    "o arquivo está corrompido ou ilegível") from exc
+            finally:
+                if candidate_conn is not None:
+                    candidate_conn.close()
+                if source_conn is not None:
+                    source_conn.close()
+            self._validate_backup_file(candidate)
+            # (2) Prepara a cópia: backup antigo ganha as tabelas novas
+            # (users) e os padrões, ainda sem tocar na base atual.
+            prepared = Database(candidate)
+            prepared.close()
+            self._validate_backup_file(candidate, require_users=True)
+        except BaseException:
+            if candidate and os.path.exists(candidate):
+                os.unlink(candidate)
+            raise
+
+        # (3) Cópia de segurança do banco atual, sempre preservada.
+        safety = self._safety_backup_path()
+        try:
+            self.backup_to(safety)
+            self._validate_backup_file(safety, require_users=True)
+        except BaseException as exc:
+            if os.path.exists(candidate):
+                os.unlink(candidate)
+            raise ValidationError(
+                "Não foi possível criar a cópia de segurança do banco "
+                "atual, então a restauração foi cancelada e nada foi "
+                "alterado. Verifique espaço em disco e permissões da "
+                "pasta de dados.") from exc
+
+        # (4) Troca atômica e reabertura conferida, com recuperação
+        # automática da base anterior se qualquer etapa falhar.
+        try:
+            self.conn.close()
+            self._move_sidecars_aside(self.path, safety)
+            os.replace(candidate, self.path)
+            candidate = None
+            self._reopen()
+        except BaseException as exc:
+            recovery_error = None
+            try:
+                try:
+                    self.conn.close()
+                except Exception:
+                    pass
+                self._move_sidecars_aside(self.path, safety + ".falha")
+                fd, recovery = tempfile.mkstemp(
+                    prefix=".c4-recuperacao-", suffix=".db", dir=folder)
+                os.close(fd)
+                try:
+                    shutil.copyfile(safety, recovery)
+                    os.replace(recovery, self.path)
+                finally:
+                    if os.path.exists(recovery):
+                        os.unlink(recovery)
+                self._reopen()
+            except BaseException as rec_exc:  # pragma: no cover - duplo erro
+                recovery_error = rec_exc
+            if candidate and os.path.exists(candidate):
+                os.unlink(candidate)
+            if recovery_error is not None:
+                raise ValidationError(
+                    "A restauração falhou e a recuperação automática "
+                    "também não foi concluída. A cópia de segurança da "
+                    f"base anterior está preservada em: {safety}") from exc
+            raise ValidationError(
+                "A restauração falhou e a base anterior foi recuperada "
+                "automaticamente, sem perda de dados. A cópia de "
+                f"segurança ficou em: {safety}") from exc
+        return safety
 
     def reset_data(self, delete_services=False):
-        """Começar do zero: apaga os cadastros e movimentos, mantém as
-        configurações (dados da oficina e espelho da licença).
+        """Começar do zero atômico: tudo ou nada, FK religadas ao fim.
+
+        O PRAGMA foreign_keys é ignorado dentro de transação aberta,
+        por isso ele é desligado antes de abrir a transação e religado
+        depois que ela termina (confirmada ou revertida) — o defeito
+        da auditoria era a sessão seguir com FK desligadas.
+        """
+        if self._tx_depth > 0:
+            # Chamado dentro de outra operação: a ordem de exclusão já
+            # respeita as FK; quem confirma/reverte é a operação de fora.
+            with self._atomic():
+                return self._reset_data(delete_services=delete_services)
+        if self.conn.in_transaction:
+            self.conn.rollback()
+        self.conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self._atomic():
+                return self._reset_data(delete_services=delete_services)
+        finally:
+            self.conn.execute("PRAGMA foreign_keys = ON")
+
+    def _reset_data(self, delete_services=False):
+        """Apaga cadastros e movimentos, mantém configurações/usuários.
 
         delete_services=False restaura o catálogo padrão de serviços;
         True exclui também serviços e preços e o catálogo fica vazio
@@ -1369,30 +1793,26 @@ class Database:
         tables = ["receivables", "os_items", "service_orders", "quote_items",
                   "quotes", "appointments", "vehicles", "clients", "parts",
                   "services"]
-        self.conn.execute("PRAGMA foreign_keys = OFF")
-        try:
-            for table in tables:
-                self.conn.execute(f"DELETE FROM {table}")
+        for table in tables:
+            self.conn.execute(f"DELETE FROM {table}")
+        self.conn.execute(
+            "DELETE FROM sqlite_sequence WHERE name IN (%s)"
+            % ",".join("?" * len(tables)), tables)
+        if delete_services:
             self.conn.execute(
-                "DELETE FROM sqlite_sequence WHERE name IN (%s)"
-                % ",".join("?" * len(tables)), tables)
-            if delete_services:
-                self.conn.execute(
-                    "INSERT INTO settings (key, value) VALUES"
-                    " ('services_catalog_empty', '1')"
-                    " ON CONFLICT(key) DO UPDATE SET value='1'")
-            else:
-                self.conn.execute(
-                    "INSERT INTO settings (key, value) VALUES"
-                    " ('services_catalog_empty', '0')"
-                    " ON CONFLICT(key) DO UPDATE SET value='0'")
-                self.conn.executemany(
-                    "INSERT INTO services (name, category, price_cents,"
-                    " duration_min, description) VALUES (?, ?, ?, ?, ?)",
-                    DEFAULT_SERVICES)
-            self.conn.commit()
-        finally:
-            self.conn.execute("PRAGMA foreign_keys = ON")
+                "INSERT INTO settings (key, value) VALUES"
+                " ('services_catalog_empty', '1')"
+                " ON CONFLICT(key) DO UPDATE SET value='1'")
+        else:
+            self.conn.execute(
+                "INSERT INTO settings (key, value) VALUES"
+                " ('services_catalog_empty', '0')"
+                " ON CONFLICT(key) DO UPDATE SET value='0'")
+            self.conn.executemany(
+                "INSERT INTO services (name, category, price_cents,"
+                " duration_min, description) VALUES (?, ?, ?, ?, ?)",
+                DEFAULT_SERVICES)
+        self._commit()
 
     def seed_demo(self):
         """Dados de demonstração (somente se ainda não houver clientes)."""
