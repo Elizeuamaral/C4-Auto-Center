@@ -51,9 +51,10 @@ PRUNE_DIRS = {"Doc", "include", "libs", "Lib/test", "Lib/idlelib",
 PRUNE_SUFFIXES = {".lib"}
 
 APP_FILES = ["main.py", "README.md", "LEIA-ME-TESTE.txt",
+             "docs/GUIA_DO_CLIENTE.md",
              "1 - TESTAR com dados de exemplo.bat",
              "2 - ABRIR C4 Auto Center.bat"]
-APP_DIRS = ["c4_auto_center", "assets"]
+APP_DIRS = ["c4_auto_center"]  # assets são gerados da fonte (A6)
 # Nunca podem ir no instalador do cliente (A7): nem pelo nome, nem
 # disfarçados pelo conteúdo dentro de uma pasta permitida.
 FORBIDDEN = ("chave-privada", "chave_privada", "private-key",
@@ -69,6 +70,12 @@ def assert_customer_safe_tree(root: Path) -> None:
     """Recusa staging com gerador/chave/licença, por nome ou conteúdo."""
     for path in Path(root).rglob("*"):
         if not path.is_file():
+            continue
+        # Runtime Python oficial: biblioteca padrão contém textos como
+        # "BEGIN PRIVATE KEY" (ssl.py) sem ser segredo nosso. A varredura
+        # de conteúdo vale para os arquivos do programa; o runtime é
+        # conferido pelo SHA-256 do zip oficial.
+        if "runtime" in path.relative_to(root).parts:
             continue
         lowered = path.name.lower()
         if any(bad in lowered for bad in FORBIDDEN):
@@ -148,11 +155,24 @@ def build_staging(staging: Path) -> None:
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
     for name in APP_FILES:
-        shutil.copy2(ROOT / name, staging / name)
+        target = staging / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / name, target)
     for name in APP_DIRS:
         shutil.copytree(
             ROOT / name, staging / name,
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    # Assets gerados deterministicamente da fonte versionada
+    # (installer/make_icon.py, só biblioteca padrão): um clone limpo
+    # compila sem assets/ prévio e sem Pillow (A6).
+    sys.path.insert(0, str(ROOT / "installer"))
+    from make_icon import generate_assets
+    generate_assets(staging / "assets")
+    for required in ("assets/c4-auto-center.ico",
+                     "assets/c4-auto-center.png",
+                     "docs/GUIA_DO_CLIENTE.md", "main.py"):
+        if not (staging / required).exists():
+            raise SystemExit(f"Staging incompleto, faltando: {required}")
     assert_customer_safe_tree(staging)
     build_runtime(staging / "runtime")
     assert_customer_safe_tree(staging)
@@ -178,7 +198,13 @@ def main() -> int:
         check=True, env=env)
     size = outfile.stat().st_size
     magic = outfile.read_bytes()[:2]
+    digest = hashlib.sha256(outfile.read_bytes()).hexdigest()
+    checksum = outfile.with_suffix(outfile.suffix + ".sha256")
+    checksum.write_text(f"{digest}  {outfile.name}\n", encoding="utf-8")
     print(f"Instalador: {outfile} ({size:,} bytes, magic {magic!r})")
+    print(f"SHA-256: {digest} (gravado em {checksum.name})")
+    print("AVISO: instalador sem assinatura digital (certificado "
+          "pendente de decisão do vendedor).")
     return 0
 
 

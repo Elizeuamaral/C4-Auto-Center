@@ -14,14 +14,17 @@
 ;
 ; Compilar com installer/build_installer.py (baixa NSIS e o runtime
 ; oficiais, monta a pasta de staging e chama o makensis com:
-;   -DVERSION=0.6.0 -DSTAGING=<pasta> -DOUTFILE=<arquivo.exe>)
+;   -DVERSION=0.7.0 -DSTAGING=<pasta> -DOUTFILE=<arquivo.exe>)
 
 Unicode True
 RequestExecutionLevel user
+!include "LogicLib.nsh"
+!include "x64.nsh"
+!include "WordFunc.nsh"
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "0.6.0"
+  !define VERSION "0.7.0"
 !endif
 !ifndef STAGING
   !define STAGING "staging"
@@ -54,6 +57,24 @@ VIAddVersionKey "CompanyName" "${PUBLISHER}"
 Page directory
 Page instfiles
 
+Function .onInit
+  ; O runtime embutido e 64 bits: nao instala em Windows 32 bits.
+  ${IfNot} ${RunningX64}
+    MessageBox MB_OK|MB_ICONSTOP "O C4 Auto Center precisa de Windows 10 ou 11 de 64 bits. A instalacao foi cancelada e nada foi alterado."
+    Abort
+  ${EndIf}
+  ; Anti-downgrade: nao rebaixar um sistema ja atualizado (o banco
+  ; pode ja estar migrado para a versao mais nova).
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "DisplayVersion"
+  ${If} $0 != ""
+    ${VersionCompare} $0 "${VERSION}" $1
+    ${If} $1 == 1
+      MessageBox MB_OK|MB_ICONSTOP "Ja existe uma versao mais nova do C4 Auto Center instalada ($0). Este instalador e da versao ${VERSION} e nao pode rebaixar o sistema. Nada foi alterado."
+      Abort
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
 Section "Instalar"
   SetOutPath "$INSTDIR"
 
@@ -63,6 +84,9 @@ Section "Instalar"
   File /r "${STAGING}\assets"
   File "${STAGING}\main.py"
   File "${STAGING}\README.md"
+  SetOutPath "$INSTDIR\docs"
+  File "${STAGING}\docs\GUIA_DO_CLIENTE.md"
+  SetOutPath "$INSTDIR"
   File "${STAGING}\LEIA-ME-TESTE.txt"
   File "${STAGING}\1 - TESTAR com dados de exemplo.bat"
   File "${STAGING}\2 - ABRIR C4 Auto Center.bat"
@@ -97,6 +121,7 @@ Section "Instalar"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" \
     '"$INSTDIR\Desinstalar.exe"'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" 65000
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
 
@@ -118,6 +143,8 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\assets"
   Delete "$INSTDIR\main.py"
   Delete "$INSTDIR\README.md"
+  Delete "$INSTDIR\docs\GUIA_DO_CLIENTE.md"
+  RMDir "$INSTDIR\docs"
   Delete "$INSTDIR\LEIA-ME-TESTE.txt"
   Delete "$INSTDIR\1 - TESTAR com dados de exemplo.bat"
   Delete "$INSTDIR\2 - ABRIR C4 Auto Center.bat"
@@ -132,6 +159,10 @@ Section "Uninstall"
   ; Dados: pergunta antes de apagar (padrao: manter)
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
     "Apagar tambem os dados do sistema (clientes, ordens, financeiro e ativacao) guardados em %APPDATA%\C4AutoCenter?$\n$\nEscolha NAO para manter os dados (recomendado se for reinstalar)." \
+    IDNO manter_dados
+  ; Remocao definitiva exige uma segunda confirmacao explicita.
+  MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 \
+    "Tem certeza? Todos os dados e backups em %APPDATA%\C4AutoCenter serao apagados de forma definitiva e nao poderao ser recuperados." \
     IDNO manter_dados
   RMDir /r "$APPDATA\C4AutoCenter"
   DeleteRegKey HKCU "Software\C4AutoCenter"
