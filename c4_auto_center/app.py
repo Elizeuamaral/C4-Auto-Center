@@ -724,9 +724,13 @@ class App:
 
     def _enter_system(self, user):
         self.current_user = user
-        self.db.set_actor(user.get("id") if user else None)
+        # Sessão autenticada por token emitido no login (Fase 3R):
+        # declarar o id não autentica ninguém na camada de dados.
+        if user and user.get("session_token"):
+            self.db.set_session(user["session_token"])
         self._clear_root()
         self._build_main()
+        self.root.after(60_000, self._session_watchdog)
         if (self.license is not None and self.license.first_run
                 and not self._trial_welcome_shown):
             self._trial_welcome_shown = True
@@ -735,7 +739,7 @@ class App:
     def logout(self):
         """Sair/trocar usuário: volta ao login sem fechar o programa."""
         self.current_user = None
-        self.db.set_actor(None)
+        self.db.logout()
         self._clear_root()
         self._build_login_screen()
 
@@ -747,21 +751,27 @@ class App:
         """
         if self.demo or not self.current_user:
             return True
-        user = self.db.validate_session(
-            self.current_user.get("id"),
-            self.current_user.get("session_version"))
+        user = self.db.validate_current_session()
         if user is None:
             self.logout()
             if warn:
                 messagebox.showwarning(
                     "Sessão encerrada",
-                    "Seu acesso foi alterado por um administrador. "
+                    "Sua sessão expirou ou seu acesso foi alterado. "
                     "Entre novamente com usuário e senha.",
                     parent=self.root)
             return False
+        token = self.current_user.get("session_token")
         self.current_user = user
-        self.db.set_actor(user.get("id"))
+        self.current_user["session_token"] = token
         return True
+
+    def _session_watchdog(self):
+        """Expiração por inatividade/duração máxima com a tela aberta."""
+        if self.demo or not self.current_user:
+            return
+        if self._refresh_session():
+            self.root.after(60_000, self._session_watchdog)
 
     def _auth_card(self, title, subtitle):
         frame = tk.Frame(self.root, bg=SIDEBAR_BG)
@@ -4291,17 +4301,10 @@ class App:
                 "passaram a ser os do backup restaurado.",
                 parent=self.root)
             if not self.demo:
-                # O backup pode ser antigo (sem usuários) ou de outra
-                # base: se a sessão atual não existe mais nele, volta
-                # para o login (ou para criar o administrador).
-                current = (self.db.get_user(self.current_user["id"])
-                           if self.current_user else None)
-                if (not current or not current["active"]
-                        or current["role"] != "admin"):
-                    self.logout()
-                else:
-                    self.current_user = current
-                    self.refresh_user_box()
+                # Restaurar não ressuscita sessões (Fase 3R): volta
+                # para o login (ou para criar o administrador, se o
+                # backup for anterior aos usuários).
+                self.logout()
         self.guard(restore)
 
 

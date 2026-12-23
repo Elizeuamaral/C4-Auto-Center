@@ -172,7 +172,10 @@ backup e começar do zero). O menu lateral mostra quem está logado e o botão
 **Sair / trocar usuário** volta ao login sem fechar o programa. Senhas são
 guardadas só como hash forte com salt por usuário (PBKDF2-HMAC-SHA256),
 nunca em texto puro. Cinco tentativas de login erradas seguidas bloqueiam
-o usuário por 15 minutos. Em **Clientes**, o administrador pode
+o usuário por 15 minutos. A sessão é autenticada por token emitido no
+login (só o hash fica no banco), expira após 60 minutos sem uso ou
+12 horas no total, e declarar um id de administrador não libera
+operação administrativa na camada de dados. Em **Clientes**, o administrador pode
 **Exportar dados** de um cliente (arquivo com cadastro e histórico, para
 entregar ao titular) e **Anonimizar** um cliente com histórico, apagando
 os dados pessoais e mantendo datas e valores. Ordem das travas: licença/teste vencido mostra a tela

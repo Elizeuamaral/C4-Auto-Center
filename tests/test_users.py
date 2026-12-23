@@ -78,12 +78,15 @@ class UsersTest(unittest.TestCase):
             self.db.authenticate("carlos", "oficina-2026")
         self.assertEqual(
             self.db.authenticate("carlos", "nova-senha")["id"], carlos["id"])
+        # Fase 3R: gerenciar usuários exige sessão do administrador.
+        self.db.authenticate("elizeu", "senha-admin")
         self.db.set_user_active(self.admin["id"], carlos["id"], False)
         with self.assertRaises(ValidationError) as ctx:
             self.db.authenticate("carlos", "nova-senha")
         self.assertIn("desativado", str(ctx.exception))
         self.db.set_user_active(self.admin["id"], carlos["id"], True)
         self.assertTrue(self.db.authenticate("carlos", "nova-senha"))
+        self.db.authenticate("elizeu", "senha-admin")
         self.db.delete_user(self.admin["id"], carlos["id"])
         self.assertIsNone(self.db.get_user(carlos["id"]))
 

@@ -10,9 +10,14 @@ Como funciona (100% offline):
   capaz de gerar códigos. Código de outra instalação ou adulterado é
   recusado. A ativação é permanente.
 - O estado da licença fica fora do banco principal (arquivo próprio na
-  pasta de dados + espelho no banco + registro do Windows), com selo de
-  integridade, para apagar o banco não reiniciar o teste e para detectar
-  relógio voltado para trás.
+  pasta de dados + espelho no banco + registro do Windows), para apagar
+  o banco não reiniciar o teste e para detectar relógio voltado para
+  trás. Desde a Fase 3R ele NÃO usa selo com chave pública: a única
+  prova de ativação é a assinatura do vendedor reverificada a cada
+  abertura. O estado local tem apenas um checksum simples (detecção de
+  corrupção/edição casual, sem valor criptográfico) e, no Windows, é
+  gravado protegido pelo DPAPI do usuário, de modo que copiar o
+  arquivo para outro computador/usuário não abre o estado.
 - Desde a Fase 3, o estado também guarda impressões (hashes) de
   componentes do dispositivo e só é aceito se componentes suficientes
   continuarem iguais: copiar o arquivo para outro computador trava no
@@ -333,23 +338,140 @@ def device_match(stored, current):
 # ---------------------------------------------------------------------------
 # Estado da licença (arquivo próprio + espelho no banco + registro Windows)
 # ---------------------------------------------------------------------------
-def _state_mac(state: dict) -> str:
+def _state_checksum(state: dict) -> str:
+    """Checksum simples do estado local (Fase 3R).
+
+    Detecta corrupção e edição casual sem recálculo. NÃO é assinatura
+    nem MAC: qualquer pessoa pode recalculá-lo, e ele não prova nada.
+    A prova de ativação é exclusivamente a assinatura Ed25519 do
+    vendedor sobre o código de ativação, reverificada na abertura.
+    """
+    body = {k: v for k, v in state.items()
+            if k not in ("checksum", "mac")}
+    canonical = json.dumps(body, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(
+        ("C4AutoCenter-licenca-checksum-v3\x1f" + canonical)
+        .encode("utf-8")).hexdigest()
+
+
+def _legacy_state_mac(state: dict) -> str:
+    """Selo antigo (pré-3R), aceito só para migrar estados existentes.
+
+    A chave derivava de informação pública do aplicativo, portanto
+    qualquer pessoa podia recalculá-lo: ele nunca foi proteção
+    criptográfica e não é usado para confiar em estado novo.
+    """
     body = {k: v for k, v in state.items() if k != "mac"}
     canonical = json.dumps(body, sort_keys=True, ensure_ascii=False)
     key = hashlib.sha256(b"C4AutoCenter-licenca-v1" + PUBLIC_KEY).digest()
-    return hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.new(key, canonical.encode("utf-8"),
+                    hashlib.sha256).hexdigest()
 
 
 def _seal(state: dict) -> dict:
-    sealed = dict(state)
-    sealed["mac"] = _state_mac(sealed)
+    sealed = {k: v for k, v in state.items() if k != "mac"}
+    sealed["checksum"] = _state_checksum(sealed)
     return sealed
 
 
-def _mac_ok(state) -> bool:
-    if not isinstance(state, dict) or "mac" not in state:
+def _checksum_ok(state) -> bool:
+    if not isinstance(state, dict):
         return False
-    return hmac.compare_digest(str(state.get("mac")), _state_mac(state))
+    if "checksum" in state:
+        return hmac.compare_digest(
+            str(state.get("checksum")), _state_checksum(state))
+    if "mac" in state:  # estado antigo, para migração
+        return hmac.compare_digest(
+            str(state.get("mac")), _legacy_state_mac(state))
+    return False
+
+
+def _state_fields_ok(state) -> bool:
+    """Valida formato/coerência dos campos não assinados do estado."""
+    if not isinstance(state, dict):
+        return False
+    try:
+        normalize_install_code(state.get("install_code") or "")
+    except ValidationError:
+        return False
+    if state.get("v") not in (1, 2, 3, None):
+        return False
+    for field in ("trial_start", "last_seen", "activated_at",
+                  "device_bound_at", "transfer_prepared_at"):
+        value = state.get(field)
+        if value in (None, ""):
+            continue
+        if not isinstance(value, str):
+            return False
+        try:
+            datetime.fromisoformat(value)
+        except ValueError:
+            return False
+    if not state.get("trial_start"):
+        return False
+    for field in ("activated_workshop", "activation_code",
+                  "transfer_from"):
+        if state.get(field) not in (None, "") and \
+                not isinstance(state.get(field), str):
+            return False
+    components = state.get("device_components")
+    if components not in (None, {}):
+        if not isinstance(components, dict):
+            return False
+        for name, digest in components.items():
+            if name not in DEVICE_COMPONENT_WEIGHTS:
+                return False
+            text = str(digest).strip().casefold()
+            if len(text) != 64 or any(
+                    c not in "0123456789abcdef" for c in text):
+                return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Proteção do estado em repouso (DPAPI no Windows)
+# ---------------------------------------------------------------------------
+class _DpapiProtector:
+    """Protege bytes com o DPAPI do usuário atual do Windows.
+
+    Copiar o estado protegido para outro computador ou outro usuário
+    do Windows não permite abri-lo. Quem está logado como o mesmo
+    usuário ainda pode proteger um estado forjado: é barreira contra
+    cópia/edição casual, não prova de origem.
+    """
+
+    def _crypt(self, data: bytes, protect: bool):
+        import ctypes
+        from ctypes import wintypes
+
+        class _Blob(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD),
+                        ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+        buffer = ctypes.create_string_buffer(data, len(data))
+        source = _Blob(len(data), ctypes.cast(
+            buffer, ctypes.POINTER(ctypes.c_byte)))
+        dest = _Blob()
+        crypt32 = ctypes.windll.crypt32
+        func = (crypt32.CryptProtectData if protect
+                else crypt32.CryptUnprotectData)
+        if not func(ctypes.byref(source), None, None, None, None, 0,
+                    ctypes.byref(dest)):
+            raise OSError("DPAPI recusou a operação")
+        try:
+            return ctypes.string_at(dest.pbData, dest.cbData)
+        finally:
+            ctypes.windll.kernel32.LocalFree(dest.pbData)
+
+    def protect(self, data: bytes) -> bytes:
+        return self._crypt(data, True)
+
+    def unprotect(self, data: bytes) -> bytes:
+        return self._crypt(data, False)
+
+
+def _default_state_protector():
+    return _DpapiProtector() if os.name == "nt" else None
 
 
 class _WindowsRegistryStore:
@@ -386,11 +508,13 @@ class LicenseManager:
     install_code: só para testes/migração, ao criar um estado novo.
     device_components/device_provider: impressões do dispositivo
         (testes injetam outro computador); padrão lê esta máquina.
+    state_protector: objeto protect/unprotect para o estado em repouso
+        (padrão: DPAPI no Windows, texto com checksum fora dele).
     """
 
     def __init__(self, state_dir, db=None, registry="auto", now_fn=None,
                  install_code=None, device_components=None,
-                 device_provider=None):
+                 device_provider=None, state_protector="auto"):
         self.state_dir = state_dir
         self.db = db
         self.now_fn = now_fn or datetime.now
@@ -407,6 +531,11 @@ class LicenseManager:
         if registry == "auto":
             registry = _WindowsRegistryStore() if os.name == "nt" else None
         self.registry = registry
+        self.state_protector = (_default_state_protector()
+                                if state_protector == "auto"
+                                else state_protector)
+        self.state_unreadable = False
+        self._preserve_mirrors = False
         self.first_run = False
         self.tampered = False
         self.state = self._load_or_create(install_code)
@@ -417,34 +546,77 @@ class LicenseManager:
     def file_path(self):
         return os.path.join(self.state_dir, LICENSE_FILENAME)
 
+    def _encode_state_text(self) -> str:
+        sealed = _seal(self.state)
+        self.state = sealed
+        text = json.dumps(sealed, ensure_ascii=False)
+        if self.state_protector is None:
+            return text
+        protected = self.state_protector.protect(text.encode("utf-8"))
+        return json.dumps({
+            "v": 3, "protected": "dpapi",
+            "data": base64.b64encode(protected).decode("ascii"),
+        }, ensure_ascii=False)
+
+    def _decode_state_text(self, text):
+        """Texto persistido -> estado; None se ilegível/adulterado."""
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            return None
+        if isinstance(parsed, dict) and parsed.get("protected"):
+            if self.state_protector is None:
+                return None
+            try:
+                raw = self.state_protector.unprotect(
+                    base64.b64decode(parsed.get("data") or "",
+                                     validate=True))
+                parsed = json.loads(raw.decode("utf-8"))
+            except Exception:
+                return None
+        return parsed if isinstance(parsed, dict) else None
+
     def _read_candidates(self):
         candidates = []  # (prioridade, origem, estado)
+        texts = []
         try:
             with open(self.file_path, encoding="utf-8") as handle:
-                candidates.append((0, "arquivo", json.load(handle)))
+                texts.append((0, "arquivo", handle.read()))
         except Exception:
             pass
         if self.registry is not None:
             try:
                 text = self.registry.read()
                 if text:
-                    candidates.append((1, "registro", json.loads(text)))
+                    texts.append((1, "registro", text))
             except Exception:
                 pass
         if self.db is not None:
             try:
                 text = self.db.get_settings().get(DB_MIRROR_KEY)
                 if text:
-                    candidates.append((2, "banco", json.loads(text)))
+                    texts.append((2, "banco", text))
             except Exception:
                 pass
-        return [(prio, origem, estado) for prio, origem, estado in candidates
-                if isinstance(estado, dict) and estado.get("install_code")]
+        for prio, origem, text in texts:
+            state = self._decode_state_text(text)
+            if state is None:
+                # Estado existe mas não abre (cópia de outro
+                # computador/usuário ou adulteração do texto protegido).
+                self.state_unreadable = True
+                continue
+            if state.get("install_code"):
+                candidates.append((prio, origem, state))
+        return candidates
 
     def _persist(self):
-        sealed = _seal(self.state)
-        self.state = sealed
-        text = json.dumps(sealed, ensure_ascii=False)
+        try:
+            text = self._encode_state_text()
+        except Exception:
+            # Sem proteção disponível no ato, grava com checksum em
+            # vez de perder o estado; a próxima abertura tenta de novo.
+            self.state = _seal(self.state)
+            text = json.dumps(self.state, ensure_ascii=False)
         try:
             os.makedirs(self.state_dir, exist_ok=True)
             tmp_path = self.file_path + ".tmp"
@@ -465,7 +637,7 @@ class LicenseManager:
         if self.db is not None:
             try:
                 self.db.save_settings(
-                    {DB_MIRROR_KEY: json.dumps(self.state, ensure_ascii=False)})
+                    {DB_MIRROR_KEY: self._encode_state_text()})
             except Exception:
                 pass
 
@@ -483,11 +655,33 @@ class LicenseManager:
     def _load_or_create(self, install_code):
         now = self.now_fn()
         candidates = self._read_candidates()
-        valid = [(p, o, s) for p, o, s in candidates if _mac_ok(s)]
+        valid = [(p, o, s) for p, o, s in candidates
+                 if _checksum_ok(s) and _state_fields_ok(s)]
+        if not candidates and self.state_unreadable:
+            # Havia estado gravado, mas nenhum espelho abre neste
+            # computador/usuário (cópia protegida de outra máquina ou
+            # adulteração). Trava sem apagar dados; ativar com código
+            # do vendedor para o novo código de instalação destrava.
+            self.tampered = True
+            # Não sobrescrever os espelhos: eles podem ser a licença
+            # legítima de outro computador/usuário.
+            self._preserve_mirrors = True
+            return {
+                "v": 3,
+                "install_code": (normalize_install_code(install_code)
+                                 if install_code else new_install_code()),
+                "trial_start": now.isoformat(timespec="seconds"),
+                "last_seen": now.isoformat(timespec="seconds"),
+                "activated_workshop": "",
+                "activated_at": "",
+                "activation_code": "",
+                "device_components": dict(self.device_components),
+                "device_bound_at": now.isoformat(timespec="seconds"),
+            }
         if not candidates:
             self.first_run = True
             return {
-                "v": 2,
+                "v": 3,
                 "install_code": (normalize_install_code(install_code)
                                  if install_code else new_install_code()),
                 "trial_start": now.isoformat(timespec="seconds"),
@@ -499,13 +693,14 @@ class LicenseManager:
                 "device_bound_at": now.isoformat(timespec="seconds"),
             }
         if not valid:
-            # Estado existe mas o selo não confere: edição manual detectada.
+            # Estado existe mas checksum/campos não conferem: edição
+            # manual ou corrupção detectada (checksum não é prova).
             # Mantém o código da instalação para a ativação continuar
             # possível, mas o sistema fica travado até ativar.
             self.tampered = True
             _prio, _origem, state = sorted(candidates)[0]
             return {
-                "v": 2,
+                "v": 3,
                 "install_code": state.get("install_code") or new_install_code(),
                 "trial_start": state.get("trial_start") or now.isoformat(
                     timespec="seconds"),
@@ -548,7 +743,7 @@ class LicenseManager:
             # Migração da Fase 3: estado antigo, sem vínculo, vincula o
             # dispositivo da primeira abertura sem travar cliente legítimo
             # (ativado ou em teste). A partir daqui a cópia simples trava.
-            base["v"] = 2
+            base["v"] = 3
             base["device_components"] = dict(self.device_components)
             base["device_bound_at"] = now.isoformat(timespec="seconds")
             self.device_migrated = True
@@ -559,7 +754,7 @@ class LicenseManager:
             merged = dict(stored_device)
             merged.update(self.device_components)
             base["device_components"] = merged
-            base["v"] = 2
+            base["v"] = 3
         else:
             # Cópia em outro computador: não revincula, não atualiza os
             # espelhos e trava até a transferência legítima.
@@ -568,7 +763,7 @@ class LicenseManager:
         return base
 
     def _touch(self):
-        if self.device_mismatch:
+        if self.device_mismatch or self._preserve_mirrors:
             return
         now = self.now_fn()
         last_seen = self._parse_dt(self.state.get("last_seen"))
@@ -616,7 +811,8 @@ class LicenseManager:
         if self.is_activated:
             result["state"] = "ativado"
             return result
-        if self.tampered or trial_start > now + timedelta(days=1):
+        if (self.tampered or trial_start > now + timedelta(days=1)
+                or last_seen < trial_start - timedelta(days=1)):
             result["state"] = "adulterado"
             return result
         if now.date() < last_seen.date():
@@ -644,6 +840,7 @@ class LicenseManager:
                 "neste, faça a transferência: gere o novo código desta "
                 "instalação e peça um novo código de ativação ao vendedor.")
         workshop = verify_activation_code(code, self.install_code)
+        self._preserve_mirrors = False
         self.state["activated_workshop"] = workshop
         self.state["activated_at"] = self.now_fn().isoformat(timespec="seconds")
         self.state["activation_code"] = "".join(str(code).upper().split())
@@ -664,7 +861,7 @@ class LicenseManager:
         now = self.now_fn()
         previous = self.state.get("install_code") or ""
         self.state = {
-            "v": 2,
+            "v": 3,
             "install_code": new_install_code(),
             "trial_start": self.state.get("trial_start")
             or now.isoformat(timespec="seconds"),
@@ -679,5 +876,6 @@ class LicenseManager:
         }
         self.device_mismatch = False
         self.tampered = False
+        self._preserve_mirrors = False
         self._touch()
         return self.install_code

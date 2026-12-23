@@ -204,7 +204,8 @@ class LoginSecurityTest(unittest.TestCase):
         session = self.db.authenticate("maria", "maria-oficina-2026")
         self.assertIsNotNone(self.db.validate_session(
             session["id"], session["session_version"]))
-        # Troca de senha invalida a sessão aberta.
+        # Troca de senha invalida a sessão aberta (admin logado, 3R).
+        self.db.authenticate("admin", ADMIN_PASSWORD)
         self.db.reset_user_password(
             self.admin["id"], user["id"],
             "maria-nova-senha-2026", "maria-nova-senha-2026")
@@ -212,6 +213,7 @@ class LoginSecurityTest(unittest.TestCase):
             session["id"], session["session_version"]))
         session = self.db.authenticate("maria", "maria-nova-senha-2026")
         # Desativação invalida a sessão e barra novo login.
+        self.db.authenticate("admin", ADMIN_PASSWORD)
         self.db.set_user_active(self.admin["id"], user["id"], False)
         self.assertIsNone(self.db.validate_session(
             session["id"], session["session_version"]))

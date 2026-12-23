@@ -285,10 +285,13 @@ class GeneratorCrossTest(unittest.TestCase):
     """
 
     def test_generator_package_accepted_by_updater(self):
+        workspace = os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))))
+        # Fase 3R: gerador separado das entregas do cliente.
         gerador_dir = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.dirname(
-                os.path.abspath(__file__)))),
-            "c4-gerador-codigos")
+            workspace, "vendedor-somente-elizeu", "c4-gerador-codigos")
+        if not os.path.isfile(os.path.join(gerador_dir, "gerador.py")):
+            gerador_dir = os.path.join(workspace, "c4-gerador-codigos")
         if not os.path.isfile(os.path.join(gerador_dir, "gerador.py")):
             self.skipTest("gerador do vendedor não presente")
         sys.path.insert(0, gerador_dir)

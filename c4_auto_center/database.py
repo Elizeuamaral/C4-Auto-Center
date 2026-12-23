@@ -6,6 +6,7 @@ ser testada sem GUI. Valores monetários são guardados em centavos (inteiros).
 from __future__ import annotations
 
 import base64
+import json
 import contextlib
 import hashlib
 import hmac
@@ -188,6 +189,14 @@ CREATE TABLE IF NOT EXISTS users (
     password_changed_at TEXT,
     session_version INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
 """
 
 
@@ -258,9 +267,12 @@ _BACKUP_SCHEMA = {
               "failed_login_count": "INTEGER", "locked_until": "TEXT",
               "password_changed_at": "TEXT",
               "session_version": "INTEGER"},
+    "sessions": {"token_hash": "TEXT", "user_id": "INTEGER",
+                 "session_version": "INTEGER", "created_at": "TEXT",
+                 "last_seen_at": "TEXT", "expires_at": "TEXT"},
 }
 _BACKUP_OPTIONAL_TABLES = {"users", "payments", "stock_movements",
-                          "audit_log"}
+                          "audit_log", "sessions"}
 # Colunas acrescentadas por migrações aditivas: backup antigo sem elas
 # continua restaurável e ganha os padrões na preparação da cópia.
 _BACKUP_OPTIONAL_COLUMNS = {
@@ -311,6 +323,10 @@ PASSWORD_MIN_LENGTH = 10
 PASSWORD_MAX_LENGTH = 128
 LOGIN_MAX_FAILURES = 5
 LOGIN_LOCK_MINUTES = 15
+# Sessão autenticada (Fase 3R): inatividade e duração máxima pensadas
+# para um turno de oficina, sem deixar acesso aberto indefinidamente.
+SESSION_IDLE_MINUTES = 60
+SESSION_MAX_HOURS = 12
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,30}$")
 # Senhas óbvias recusadas na criação/redefinição (senhas antigas já
 # cadastradas continuam entrando; a regra nova não tranca ninguém).
@@ -386,6 +402,8 @@ class Database:
     def __init__(self, path: str | None = None, now_fn=None):
         self._now_fn = now_fn or datetime.now
         self._actor_id = None
+        self._session_token_hash = None
+        self._audit_anchor_dirty = False
         self._tx_depth = 0
         self._tx_counter = 0
         self.path = path or default_db_path()
@@ -408,6 +426,7 @@ class Database:
         """
         if self._tx_depth == 0:
             self.conn.commit()
+            self._write_audit_anchor()
 
     @contextlib.contextmanager
     def _atomic(self):
@@ -452,6 +471,7 @@ class Database:
             except BaseException:
                 self.conn.rollback()
                 raise
+            self._write_audit_anchor()
         finally:
             self._tx_depth = 0
 
@@ -480,6 +500,11 @@ class Database:
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value)
             )
         self._commit()
+        # Banco antigo sem âncora: ancora a ponta atual somente se a
+        # cadeia conferir (migração sem perder registros).
+        if self._audit_anchor_path and self._read_audit_anchor() is None:
+            if self.verify_audit_log()["chain_ok"]:
+                self._write_audit_anchor(force=True)
 
     def _migrate(self):
         """Migrações aditivas e idempotentes (Fase 2), sem apagar dados.
@@ -535,31 +560,162 @@ class Database:
                 " WHERE os_id IS NOT NULL")
         self._commit()
 
-    # ---------- sessão e permissões (A8) ----------
-    def set_actor(self, user_id):
-        """Declara quem está operando (login da interface)."""
+    # ---------- sessão autenticada e permissões (A8 + Fase 3R) ----------
+    @staticmethod
+    def _hash_session_token(token) -> str:
+        return hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
+
+    def _fmt_dt(self, value):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+
+    @staticmethod
+    def _parse_dt(value):
+        try:
+            return datetime.fromisoformat(str(value))
+        except (TypeError, ValueError):
+            return None
+
+    def _start_session(self, user_id, session_version=1):
+        """Emite token de sessão; só o hash fica gravado no banco."""
+        now = self._now_fn()
+        token = secrets.token_urlsafe(32)
+        token_hash = self._hash_session_token(token)
+        self.conn.execute(
+            "DELETE FROM sessions WHERE expires_at <= ?",
+            (self._fmt_dt(now),))
+        self.conn.execute(
+            "INSERT INTO sessions (token_hash, user_id, session_version,"
+            " created_at, last_seen_at, expires_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (token_hash, user_id, int(session_version or 1),
+             self._fmt_dt(now), self._fmt_dt(now),
+             self._fmt_dt(now + timedelta(hours=SESSION_MAX_HOURS))))
+        self._session_token_hash = token_hash
         self._actor_id = user_id
+        return token
+
+    def set_session(self, token):
+        """Adota um token emitido no login, se ele ainda for válido."""
+        self._session_token_hash = (
+            self._hash_session_token(token) if token else None)
+        user = self._current_session_user()
+        self._actor_id = user["id"] if user else None
+        return user
+
+    def clear_session(self, revoke=True):
+        """Logout: revoga a sessão no banco e limpa o ator."""
+        if revoke and self._session_token_hash:
+            try:
+                self.conn.execute(
+                    "DELETE FROM sessions WHERE token_hash=?",
+                    (self._session_token_hash,))
+                self._commit()
+            except sqlite3.Error:
+                pass
+        self._session_token_hash = None
+        self._actor_id = None
+
+    def logout(self):
+        actor_id = self._actor_id
+        if actor_id is not None:
+            try:
+                self._audit("logout", "users", actor_id,
+                            actor_id=actor_id)
+            except sqlite3.Error:
+                pass
+        self.clear_session(revoke=True)
+
+    def set_actor(self, user_id):
+        """Compatibilidade sem poder de autenticação (Fase 3R).
+
+        Informar um id NÃO autentica ninguém: sem token de sessão
+        emitido no login, nenhuma operação administrativa é liberada.
+        ``set_actor(None)`` encerra a sessão atual (logout/troca).
+        """
+        if user_id is None:
+            self.clear_session(revoke=True)
+        # id informado é ignorado de propósito: ator é quem a sessão
+        # autenticada diz ser, nunca quem o chamador declara.
 
     @property
     def actor_id(self):
-        return self._actor_id
+        user = self._current_session_user(touch=False)
+        return user["id"] if user else None
+
+    def _current_session_user(self, touch=True):
+        """Usuário da sessão atual, revalidado contra o banco.
+
+        Expira por inatividade (60 min) e duração máxima (12 h);
+        desativação, exclusão, troca de senha/perfil (session_version)
+        invalidam. Uso normal renova o último uso.
+        """
+        if not self._session_token_hash:
+            self._actor_id = None
+            return None
+        row = self._one(
+            "SELECT s.*, u.active AS user_active, u.role AS user_role,"
+            " u.session_version AS user_session_version"
+            " FROM sessions s JOIN users u ON u.id = s.user_id"
+            " WHERE s.token_hash=?", (self._session_token_hash,))
+        now = self._now_fn()
+        valid = bool(row) and bool(row["user_active"]) and int(
+            row["session_version"] or 1) == int(
+            row["user_session_version"] or 1)
+        if valid:
+            created = self._parse_dt(row["created_at"])
+            last_seen = self._parse_dt(row["last_seen_at"])
+            expires = self._parse_dt(row["expires_at"])
+            valid = bool(created and last_seen and expires) and \
+                now <= expires and \
+                now <= created + timedelta(hours=SESSION_MAX_HOURS) and \
+                now - last_seen <= timedelta(
+                    minutes=SESSION_IDLE_MINUTES)
+        if not valid:
+            try:
+                self.conn.execute(
+                    "DELETE FROM sessions WHERE token_hash=?",
+                    (self._session_token_hash,))
+                if self._tx_depth == 0:
+                    self.conn.commit()
+            except sqlite3.Error:
+                pass
+            self._session_token_hash = None
+            self._actor_id = None
+            return None
+        if touch and now - self._parse_dt(row["last_seen_at"]) >= \
+                timedelta(seconds=60):
+            try:
+                self.conn.execute(
+                    "UPDATE sessions SET last_seen_at=?"
+                    " WHERE token_hash=?",
+                    (self._fmt_dt(now), self._session_token_hash))
+                if self._tx_depth == 0:
+                    self.conn.commit()
+            except sqlite3.Error:
+                pass
+        self._actor_id = row["user_id"]
+        return self.get_user(row["user_id"])
+
+    def validate_current_session(self):
+        """Revalida a sessão aberta (interface, a cada navegação)."""
+        return self._current_session_user()
 
     def _require_admin_actor(self, action="esta operação"):
-        """Operação restrita: só administrador ativo (A8).
+        """Operação restrita: sessão autenticada de administrador.
 
         Enquanto não há usuários (primeira abertura, demonstração,
         banco anterior ao login) não há quem conferir e a operação
-        segue; havendo usuários, chamada sem ator ou de usuário
-        comum é recusada aqui, na camada de dados.
+        segue; havendo usuários, sem sessão válida de administrador
+        ativo a operação é recusada aqui, na camada de dados —
+        declarar um id de administrador não basta (Fase 3R).
         """
         if not self.has_users():
             return None
-        actor = self._one("SELECT * FROM users WHERE id=?",
-                          (self._actor_id,))
+        actor = self._current_session_user()
         if not actor or not actor["active"] or actor["role"] != "admin":
             raise ValidationError(
                 f"Somente um administrador pode executar {action}. "
-                "Peça a um administrador do sistema.")
+                "Entre com um usuário administrador do sistema.")
         return actor
 
     # ---------- trilha de auditoria encadeada (LGPD) ----------
@@ -621,7 +777,7 @@ class Database:
         Quem chama confirma na mesma transação da operação auditada.
         """
         detail = self._sanitize_audit_detail(detail)
-        actor = self._actor_id if actor_id is None else actor_id
+        actor = self.actor_id if actor_id is None else actor_id
         created_at = self._now_fn().strftime("%Y-%m-%d %H:%M:%S")
         last = self.conn.execute(
             "SELECT entry_hash FROM audit_log ORDER BY id DESC"
@@ -636,6 +792,7 @@ class Database:
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (actor, action, entity, entity_id, detail, prev_hash,
              entry_hash, created_at))
+        self._audit_anchor_dirty = True
         return entry_hash
 
     def audit_log_entries(self, limit=200):
@@ -647,10 +804,84 @@ class Database:
             " LEFT JOIN users u ON u.id = a.actor_id"
             " ORDER BY a.id DESC LIMIT ?", (int(limit),))
 
+    # Âncora externa da trilha (Fase 3R): arquivo ao lado do banco
+    # com a ponta da cadeia. Hashes encadeados sozinhos detectam
+    # edição pontual, mas quem tem escrita no banco pode reconstruir
+    # a cadeia; a âncora faz essa reconstrução divergir. Quem escreve
+    # no banco E na âncora ainda pode reconstruir os dois — a âncora
+    # não é assinatura e não é apresentada como tal.
+    @property
+    def _audit_anchor_path(self):
+        if self.path == ":memory:":
+            return None
+        return os.path.abspath(self.path) + ".audit-anchor.json"
+
+    def _audit_head(self):
+        row = self.conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM audit_log"
+        ).fetchone()
+        last = self.conn.execute(
+            "SELECT entry_hash FROM audit_log ORDER BY id DESC"
+            " LIMIT 1").fetchone()
+        return {"entries": int(row[0]), "last_id": int(row[1]),
+                "head_hash": last[0] if last else ""}
+
+    def _write_audit_anchor(self, force=False):
+        path = self._audit_anchor_path
+        if not path or not (force or self._audit_anchor_dirty):
+            return
+        try:
+            head = self._audit_head()
+            head["updated_at"] = self._fmt_dt(self._now_fn())
+            tmp_path = path + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as handle:
+                json.dump(head, handle, ensure_ascii=False)
+            # shutil.move (rename na mesma pasta): não usa os.replace,
+            # reservado à troca atômica do banco na restauração.
+            shutil.move(tmp_path, path)
+            self._audit_anchor_dirty = False
+        except Exception:
+            pass
+
+    def _read_audit_anchor(self):
+        path = self._audit_anchor_path
+        if not path:
+            return None
+        try:
+            with open(path, encoding="utf-8") as handle:
+                anchor = json.load(handle)
+            return anchor if isinstance(anchor, dict) else None
+        except Exception:
+            return None
+
+    @staticmethod
+    def _anchor_matches_prefix(anchor, rows) -> bool:
+        try:
+            entries = int(anchor.get("entries"))
+            last_id = int(anchor.get("last_id"))
+        except (TypeError, ValueError):
+            return False
+        if entries < 0 or entries > len(rows):
+            return False
+        if entries == 0:
+            return last_id == 0 and not anchor.get("head_hash")
+        checkpoint = rows[entries - 1]
+        return (checkpoint["id"] == last_id
+                and str(anchor.get("head_hash") or "")
+                == str(checkpoint["entry_hash"] or ""))
+
     def verify_audit_log(self) -> dict:
-        """Confere a cadeia: adulterar/apagar do meio quebra o elo."""
+        """Confere cadeia interna e âncora externa da trilha.
+
+        - Alteração acidental/pontual: quebra a cadeia (chain_ok).
+        - Reconstrução deliberada só no banco: cadeia fecha, mas a
+          ponta diverge da âncora externa (anchor_status='diverge').
+        - Quem escreve no banco e na âncora pode reconstruir os dois;
+          isso é limitação documentada, não garantia.
+        """
         rows = self._rows("SELECT * FROM audit_log ORDER BY id")
         prev_hash = ""
+        broken_id = None
         for row in rows:
             expected = self._audit_entry_hash(
                 prev_hash, row["actor_id"], row["action"], row["entity"],
@@ -658,17 +889,33 @@ class Database:
             if (row.get("prev_hash") or "") != prev_hash or \
                     not hmac.compare_digest(
                         str(row.get("entry_hash") or ""), expected):
-                return {"ok": False, "entries": len(rows),
-                        "broken_id": row["id"]}
+                broken_id = row["id"]
+                break
             prev_hash = row["entry_hash"]
-        return {"ok": True, "entries": len(rows), "broken_id": None}
+        chain_ok = broken_id is None
+        anchor = self._read_audit_anchor()
+        if self._audit_anchor_path is None:
+            anchor_status = "sem_ancora"
+        elif anchor is None:
+            anchor_status = "sem_ancora"
+        elif self._anchor_matches_prefix(anchor, rows):
+            # Âncora é checkpoint: registros legítimos posteriores
+            # encadeiam a partir dela; reconstruir/truncar o trecho
+            # ancorado faz a ponta do checkpoint divergir.
+            anchor_status = "confere"
+        else:
+            anchor_status = "diverge"
+        return {"ok": chain_ok and anchor_status != "diverge",
+                "chain_ok": chain_ok,
+                "anchor_status": anchor_status,
+                "entries": len(rows), "broken_id": broken_id}
 
     def validate_session(self, user_id, session_version=None):
-        """Revalida a sessão aberta contra o banco (M7).
+        """Compatibilidade: revalida usuário/versão (sem token).
 
-        Devolve o usuário atual se continua ativo e na mesma versão de
-        sessão; desativação, exclusão, troca de senha ou de perfil
-        invalidam a sessão antiga.
+        A prova de sessão é o token (validate_current_session); esta
+        consulta apenas diz se o usuário continua ativo na mesma
+        versão, como nas Fases 2/3.
         """
         if user_id is None:
             return None
@@ -861,11 +1108,25 @@ class Database:
             self._one("SELECT * FROM users WHERE id=?", (user_id,)))
 
     def _require_admin(self, actor_id):
-        actor = self._one("SELECT * FROM users WHERE id=?", (actor_id,))
-        if not actor or not actor["active"] or actor["role"] != "admin":
+        """Gerenciar usuários exige sessão autenticada do próprio ator.
+
+        Informar o id de um administrador não prova nada (Fase 3R):
+        o ator precisa ser o usuário da sessão emitida no login.
+        """
+        actor = self._current_session_user()
+        if (not actor or actor["id"] != actor_id
+                or not actor["active"] or actor["role"] != "admin"):
             raise ValidationError(
-                "Somente um administrador ativo pode gerenciar usuários.")
+                "Somente um administrador ativo pode gerenciar usuários. "
+                "Entre com um usuário administrador do sistema.")
         return actor
+
+    def _revoke_user_sessions(self, user_id):
+        self.conn.execute(
+            "DELETE FROM sessions WHERE user_id=?", (user_id,))
+        if self._actor_id == user_id:
+            self._session_token_hash = None
+            self._actor_id = None
 
     def _check_username_free(self, username, exclude_id=None):
         row = self._one(
@@ -897,9 +1158,11 @@ class Database:
             (name, username, username.casefold(), hash_password(password)))
         self._audit("criar_administrador", "users", cur.lastrowid,
                     actor_id=cur.lastrowid)
+        token = self._start_session(cur.lastrowid, 1)
         self._commit()
-        self.set_actor(cur.lastrowid)
-        return self.get_user(cur.lastrowid)
+        user = self.get_user(cur.lastrowid)
+        user["session_token"] = token
+        return user
 
     def authenticate(self, username, password):
         """Login com bloqueio temporário e sem enumeração (M5).
@@ -971,9 +1234,12 @@ class Database:
             " locked_until=NULL WHERE id=?",
             (now.strftime("%Y-%m-%d %H:%M:%S"), row["id"]))
         self._audit("login", "users", row["id"], actor_id=row["id"])
+        token = self._start_session(
+            row["id"], row.get("session_version") or 1)
         self._commit()
-        self.set_actor(row["id"])
-        return self.get_user(row["id"])
+        user = self.get_user(row["id"])
+        user["session_token"] = token
+        return user
 
     def create_user(self, actor_id, name, username, password, confirmation,
                     role="usuario"):
@@ -1013,6 +1279,8 @@ class Database:
             " session_version=session_version + ? WHERE id=?",
             (name, username, username.casefold(), role,
              1 if role != current["role"] else 0, user_id))
+        if role != current["role"]:
+            self._revoke_user_sessions(user_id)
         self._audit("alterar_usuario", "users", user_id,
                     f"perfil: {current['role']} -> {role}",
                     actor_id=actor_id)
@@ -1032,6 +1300,7 @@ class Database:
             " session_version=session_version + 1 WHERE id=?",
             (hash_password(password),
              self._now_fn().strftime("%Y-%m-%d %H:%M:%S"), user_id))
+        self._revoke_user_sessions(user_id)
         self._audit("redefinir_senha", "users", user_id,
                     actor_id=actor_id)
         self._commit()
@@ -1056,6 +1325,7 @@ class Database:
             "UPDATE users SET active=?,"
             " session_version=session_version + 1 WHERE id=?",
             (1 if active else 0, user_id))
+        self._revoke_user_sessions(user_id)
         self._audit("ativar_usuario" if active else "desativar_usuario",
                     "users", user_id, actor_id=actor_id)
         self._commit()
@@ -1075,6 +1345,7 @@ class Database:
             raise ValidationError(
                 "Este é o último administrador ativo: ele não pode ser "
                 "excluído. Crie ou ative outro administrador antes.")
+        self._revoke_user_sessions(user_id)
         self.conn.execute("DELETE FROM users WHERE id=?", (user_id,))
         self._audit("excluir_usuario", "users", user_id,
                     actor_id=actor_id)
@@ -2498,7 +2769,8 @@ class Database:
                         raise cls._invalid_backup(
                             f"a coluna '{column}' da tabela '{table}' tem"
                             f" tipo incompatível ({actual or 'sem tipo'})")
-                pk_column = "key" if table == "settings" else "id"
+                pk_column = {"settings": "key",
+                             "sessions": "token_hash"}.get(table, "id")
                 if not found[pk_column][5]:
                     raise cls._invalid_backup(
                         f"a tabela '{table}' está sem chave primária")
@@ -2687,13 +2959,20 @@ class Database:
                 "A restauração falhou e a base anterior foi recuperada "
                 "automaticamente, sem perda de dados. A cópia de "
                 f"segurança ficou em: {safety}") from exc
+        # Backup não ressuscita sessões: todos entram de novo. A
+        # âncora da trilha é regenerada para o banco restaurado nesta
+        # ação administrativa registrada.
+        self._session_token_hash = None
+        self._actor_id = None
         try:
+            self.conn.execute("DELETE FROM sessions")
             actor = self.validate_session(restore_actor_id)
             self._audit(
                 "restaurar_backup", "database", None,
                 "backup restaurado pelo administrador",
                 actor_id=actor["id"] if actor else None)
             self._commit()
+            self._write_audit_anchor(force=True)
         except Exception:
             pass
         return safety
