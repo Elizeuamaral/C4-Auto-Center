@@ -6,7 +6,7 @@ uso apenas em computador. Funciona 100% offline, sem mensalidade de servidor.
 - **Linguagem:** Python 3 (somente biblioteca padrão — sem `pip install`)
 - **Interface:** Tkinter
 - **Banco de dados:** SQLite local, criado automaticamente na primeira execução
-- **Versão:** 0.6.0 (login com usuários criados pelo administrador, ordem de serviço e orçamento somente em PDF, instalador Windows com ícone e atualização assinada sem desinstalar)
+- **Versão:** 0.7.0 (consolida proteção de dados, integridade operacional e segurança/licenciamento das Fases 1–3R3, com instalador Windows reproduzível e atualização assinada sem desinstalar; homologação no Windows real pendente)
 
 ## Como rodar
 
@@ -16,7 +16,7 @@ Pré-requisito: Python 3.10 ou superior instalado
 
 ### Windows (instalador — recomendado)
 
-1. Baixe o instalador mais recente (`C4-Auto-Center-Instalador-v0.5.1.exe`) e dê duplo clique. Versões seguintes chegam como atualização assinada `.c4update`, aplicada sem desinstalar (a v0.6.0 é entregue assim).
+1. Baixe o instalador mais recente (`C4-Auto-Center-Instalador-v0.7.0.exe`), confira o SHA-256 do arquivo `.sha256` correspondente e dê duplo clique. Versões seguintes podem chegar como atualização assinada `.c4update`, aplicada sem desinstalar. Requer Windows 10 ou 11 de 64 bits.
 2. O instalador **não pede senha de administrador**: instala em
    `%LOCALAPPDATA%\Programs\C4AutoCenter`, cria o ícone **"C4 Auto
    Center" na área de trabalho** e no menu Iniciar (com o ícone da marca),
@@ -332,9 +332,12 @@ O instalador é gerado com NSIS a partir de `installer/C4AutoCenter.nsi`
 repositório). `installer/build_installer.py` baixa as ferramentas oficiais
 (NSIS e Python do python.org, com conferência de hash), monta a pasta do
 programa com o runtime e compila
-`C4-Auto-Center-Instalador-v<versão>.exe` (a v0.6.0, a pedido do vendedor,
-não gerou instalador novo: ela chega como atualização `.c4update` gerada
-por ele no gerador, a partir da pasta-fonte entregue). O instalador ainda **não é
+`C4-Auto-Center-Instalador-v<versão>.exe` e o `.sha256` correspondente.
+O ícone é gerado deterministicamente da fonte versionada
+(`installer/make_icon.py`, só biblioteca padrão), então um clone limpo
+compila sem `assets/` prévio e sem Pillow. Requisitos do build: Python 3,
+`ar` e `tar` com zstd; as ferramentas oficiais são baixadas com
+conferência de SHA-256 (ou reutilizadas do cache). O instalador ainda **não é
 assinado** — o Windows pode avisar sobre editor desconhecido
 ("Mais informações" → "Executar assim mesmo") até o vendedor decidir o
 certificado (OV) ou a Microsoft Store.
@@ -386,6 +389,16 @@ preparada como pasta-fonte para o vendedor gerar ele mesmo o pacote
 `.c4update` no gerador dele (sem instalador novo).
 
 ## Changelog
+
+### v0.7.0 — Distribuição (Fase 4, homologação Windows pendente)
+- Consolida as Fases 1–3R3: proteção de dados/transações, integridade
+  operacional, licenciamento vinculado ao dispositivo, sessões e
+  trilha de auditoria com âncora
+- Build reproduzível: ícone gerado da fonte, instalador com trava de
+  64 bits e anti-downgrade, desinstalação preservando dados por padrão
+- Migração de banco controlada por versão de schema, com backup prévio
+- Histórico de atualizações aplicadas e guia do cliente final
+
 
 ### v0.6.0 — Login e CRUD de usuários
 - **Tela de login** ao abrir o sistema real: marca C4, usuário e senha

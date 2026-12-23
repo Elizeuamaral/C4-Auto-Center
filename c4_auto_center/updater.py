@@ -36,6 +36,7 @@ PACKAGE_EXTENSION = ".c4update"
 # Banco, licença e dados do cliente nunca são tocados.
 ALLOWED_FILES = {
     "main.py",
+    "docs/GUIA_DO_CLIENTE.md",
     "README.md",
     "LEIA-ME-TESTE.txt",
     "1 - TESTAR com dados de exemplo.bat",
@@ -265,7 +266,21 @@ def apply_update(package_path, install_dir, db_path=None,
         "backup_program": backup_program if copied else None,
         "files": files,
     }
+    # Histórico acumulado de versões aplicadas (Fase 4), além do
+    # registro da última atualização.
+    history_path = os.path.join(data_dir, "historico-atualizacoes.json")
+    history = []
     try:
+        with open(history_path, encoding="utf-8") as handle:
+            loaded = json.load(handle)
+        if isinstance(loaded, list):
+            history = loaded
+    except (OSError, ValueError):
+        history = []
+    history.append(record)
+    try:
+        with open(history_path, "w", encoding="utf-8") as handle:
+            json.dump(history, handle, ensure_ascii=False, indent=2)
         with open(os.path.join(data_dir, "ultima-atualizacao.json"), "w",
                   encoding="utf-8") as handle:
             json.dump(record, handle, ensure_ascii=False, indent=2)
@@ -273,3 +288,33 @@ def apply_update(package_path, install_dir, db_path=None,
         pass
     report(f"Atualização para a versão {new_version} concluída.")
     return record
+
+
+def check_update_available(package_path, current_version=__version__):
+    """Consulta de disponibilidade sem aplicar nada (Fase 4).
+
+    O modelo é offline: o vendedor envia o arquivo .c4update e o
+    sistema confere assinatura, integridade e se é mais novo antes de
+    qualquer execução. Devolve {"available", "version", "notes"} ou
+    levanta ValidationError se o pacote for inválido/adulterado.
+    """
+    try:
+        manifest = inspect_package(package_path, current_version)
+    except ValidationError as exc:
+        if "já está na versão" in str(exc):
+            return {"available": False, "version": current_version,
+                    "notes": ""}
+        raise
+    return {"available": True, "version": manifest["version"],
+            "notes": manifest.get("notes", "")}
+
+
+def update_history(data_dir) -> list:
+    """Histórico de atualizações aplicadas, do mais antigo ao novo."""
+    try:
+        with open(os.path.join(data_dir, "historico-atualizacoes.json"),
+                  encoding="utf-8") as handle:
+            loaded = json.load(handle)
+        return loaded if isinstance(loaded, list) else []
+    except (OSError, ValueError):
+        return []

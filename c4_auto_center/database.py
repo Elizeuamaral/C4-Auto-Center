@@ -44,6 +44,11 @@ class RestoreAuditPendingError(ValidationError):
         self.safety_path = safety_path
 
 
+# Versão controlada do schema (Fase 4). Banco legado tem
+# user_version=0 e é migrado na abertura, com backup prévio; banco de
+# versão futura é recusado em vez de aberto e danificado.
+SCHEMA_VERSION = 1
+
 OS_COLUMNS = ["aguardando", "em_execucao", "aguardando_pecas", "pronto"]
 OS_STATUS_LABELS = {
     "aguardando": "Aguardando",
@@ -310,8 +315,8 @@ _BACKUP_FOREIGN_KEYS = {
 }
 # Colunas que precisam de índice único (placa e usuário sem duplicar).
 _BACKUP_UNIQUE_COLUMNS = {"vehicles": "plate", "users": "username_norm"}
-# O sistema nunca gravou PRAGMA user_version: todo backup legítimo tem
-# 0. Valor maior indica banco de versão mais nova/incompatível.
+# Backup legítimo tem user_version entre 0 (legado, pré-Fase 4) e
+# SCHEMA_VERSION. Acima disso é banco de versão mais nova.
 _BACKUP_USER_VERSION = 0
 
 USER_ROLE_LABELS = {"admin": "Administrador", "usuario": "Usuário"}
@@ -430,6 +435,7 @@ class Database:
         self.conn = sqlite3.connect(self.path)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
+        self._prepare_schema_migration()
         self._init_schema()
 
     def close(self):
@@ -492,6 +498,41 @@ class Database:
             self._write_audit_anchor()
         finally:
             self._tx_depth = 0
+
+    def _prepare_schema_migration(self):
+        """Backup antes de alteração estrutural (Fase 4).
+
+        Banco existente com user_version menor que a atual ganha uma
+        cópia de segurança datada ao lado (backups/) antes de qualquer
+        migração; banco de versão futura é recusado sem ser tocado.
+        """
+        self.pre_migration_backup = None
+        if self.path == ":memory:":
+            return
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            self.conn.close()
+            raise ValidationError(
+                "Este banco é de uma versão mais nova do sistema "
+                f"(schema {version}) e não pode ser aberto por esta "
+                "versão sem risco de perda. Atualize o programa; "
+                "nada foi alterado.")
+        has_tables = self.conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table'"
+        ).fetchone()[0]
+        if version < SCHEMA_VERSION and has_tables:
+            stamp = self._now_fn().strftime("%Y%m%d-%H%M%S")
+            backup_dir = os.path.join(
+                os.path.dirname(os.path.abspath(self.path)), "backups")
+            os.makedirs(backup_dir, exist_ok=True)
+            destination = os.path.join(
+                backup_dir, f"c4-auto-center-antes-da-migracao-{stamp}.db")
+            dest = sqlite3.connect(destination)
+            try:
+                self.conn.backup(dest)
+            finally:
+                dest.close()
+            self.pre_migration_backup = destination
 
     def _init_schema(self):
         # Tabelas existentes ANTES do SCHEMA: banco da Fase 3R já tem
@@ -668,6 +709,7 @@ class Database:
                 "CREATE UNIQUE INDEX IF NOT EXISTS"
                 " idx_receivables_os_unique ON receivables(os_id)"
                 " WHERE os_id IS NOT NULL")
+        self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self._commit()
 
     # ---------- sessão autenticada e permissões (A8 + Fase 3R) ----------
@@ -2970,7 +3012,7 @@ class Database:
                 raise cls._invalid_backup(
                     "há registros órfãos (foreign_key_check falhou)")
             version = check.execute("PRAGMA user_version").fetchone()[0]
-            if version != _BACKUP_USER_VERSION:
+            if not (_BACKUP_USER_VERSION <= version <= SCHEMA_VERSION):
                 raise cls._invalid_backup(
                     f"versão do banco incompatível (user_version={version})")
             encoding = check.execute("PRAGMA encoding").fetchone()[0]
