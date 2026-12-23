@@ -1,6 +1,7 @@
 """Utilidades de formatação e validação (moeda BRL, datas, horários, placas)."""
 from __future__ import annotations
 
+import math
 import re
 from datetime import date, datetime, timedelta
 
@@ -33,6 +34,10 @@ def parse_money(text: str | int | float | None, field: str = "Valor",
     if text is None or (isinstance(text, str) and not text.strip()):
         return 0
     if isinstance(text, (int, float)):
+        if not math.isfinite(float(text)):
+            raise ValidationError(
+                f"{field}: '{text}' não é um valor válido. Lance só "
+                "números, ex.: 180,00.", field=field_key)
         return int(round(float(text) * 100))
     cleaned = str(text).strip().replace("R$", "").replace(" ", "")
     if not cleaned:
@@ -43,6 +48,8 @@ def parse_money(text: str | int | float | None, field: str = "Valor",
         cleaned = cleaned.replace(".", "").replace(",", ".")
     try:
         value = float(cleaned)
+        if not math.isfinite(value):
+            raise ValueError
     except ValueError:
         raise ValidationError(
             f"{field}: '{text}' não é um valor válido. Lance só números, "
@@ -171,7 +178,26 @@ def parse_qty(text, field: str = "Quantidade") -> float:
         raise ValidationError(
             f"{field}: '{text}' não é uma quantidade válida. Lance um "
             "número maior que zero, ex.: 1 ou 0,5.", field="qty")
-    if value <= 0:
+    if not math.isfinite(value) or value <= 0 or value > 1_000_000:
         raise ValidationError(
             f"{field}: deve ser maior que zero, ex.: 1 ou 0,5.", field="qty")
-    return value
+    return round(value, 3)
+
+
+def parse_stock(text, field: str = "Estoque", field_key=None) -> float:
+    """Estoque fracionado: aceita 0, 10, 2,5; recusa negativo/infinito."""
+    raw = str(text if text is not None else "").strip().replace(",", ".")
+    if not raw:
+        return 0.0
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValidationError(
+            f"{field}: '{text}' não é uma quantidade válida. Lance "
+            "um número maior ou igual a zero, ex.: 10 ou 2,5.",
+            field=field_key)
+    if not math.isfinite(value) or value < 0 or value > 1_000_000:
+        raise ValidationError(
+            f"{field}: não pode ser negativo. Lance 0 ou um número, "
+            "ex.: 10 ou 2,5.", field=field_key)
+    return round(value, 3)

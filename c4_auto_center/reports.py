@@ -13,7 +13,7 @@ import unicodedata
 from datetime import date
 
 from . import pdf as pdfmod
-from .database import OS_STATUS_LABELS
+from .database import OS_STATUS_LABELS, format_qty
 from .utils import ValidationError, format_brl, format_date_br, parse_date, today_iso
 
 # (chave, título, descrição para a tela de escolha, usa período?)
@@ -86,8 +86,9 @@ def _orders_in_period(db, start, end):
 
 def _build_faturamento(db, report, start, end):
     summary = db.financial_summary(start, end)
-    paid = [r for r in db.list_receivables("pago")
-            if start <= (r["paid_at"] or "")[:10] <= end]
+    paid = [r for r in db.list_payments()
+            if not r["reversed_at"]
+            and start <= (r["paid_at"] or "")[:10] <= end]
     paid.sort(key=lambda r: (r["paid_at"] or "", r["id"]))
     report["summary"] = [
         ("Recebido no período",
@@ -161,8 +162,7 @@ def _build_clientes(db, report, start, end):
         entry["visits"] += 1
         entry["total"] += int(order["total_cents"] or 0)
         for rec in receivables_by_os.get(order["id"], []):
-            if rec["status"] == "pago":
-                entry["received"] += int(rec["amount_cents"] or 0)
+            entry["received"] += int(rec.get("paid_cents") or 0)
     ranked = sorted(aggregated.items(),
                     key=lambda kv: (-kv[1]["visits"], -kv[1]["total"], kv[0]))
     report["summary"] = [
@@ -222,10 +222,10 @@ def _build_receber(db, report, _start, _end):
     overdue = [r for r in open_recs if r["due_date"] and r["due_date"] < today]
     report["summary"] = [
         ("Total em aberto",
-         f"{format_brl(sum(r['amount_cents'] for r in open_recs))} "
+         f"{format_brl(sum(r['balance_cents'] for r in open_recs))} "
          f"({len(open_recs)} conta(s))"),
         ("Total vencido",
-         f"{format_brl(sum(r['amount_cents'] for r in overdue))} "
+         f"{format_brl(sum(r['balance_cents'] for r in overdue))} "
          f"({len(overdue)} conta(s))"),
     ]
     report["columns"] = [("Nº", 0.7, "center"), ("Descrição", 3.6, "left"),
@@ -238,13 +238,14 @@ def _build_receber(db, report, _start, _end):
         report["rows"].append([
             f"#{rec['id']}", rec["description"],
             format_date_br(rec["due_date"]) or "—",
-            "Vencida" if is_overdue else "Em aberto",
-            format_brl(rec["amount_cents"]),
+            "Vencida" if is_overdue else (
+                "Parcial" if rec["status"] == "parcial" else "Em aberto"),
+            format_brl(rec["balance_cents"]),
         ])
         report["row_backgrounds"].append("#FEF2F2" if is_overdue else None)
     if open_recs:
         report["total_row"] = ["", "TOTAL EM ABERTO", "", "",
-                               format_brl(sum(r["amount_cents"]
+                               format_brl(sum(r["balance_cents"]
                                               for r in open_recs))]
     report["empty_message"] = "Nenhuma conta a receber em aberto. Tudo recebido!"
     return report
@@ -254,10 +255,10 @@ def _build_estoque(db, report, _start, _end):
     parts = sorted(db.list_parts(),
                    key=lambda p: (p["stock"] - p["min_stock"], p["name"]))
     low = [p for p in parts if p["stock"] <= p["min_stock"]]
-    cost_value = sum(int(p["stock"] or 0) * int(p["cost_cents"] or 0)
-                     for p in parts)
-    sale_value = sum(int(p["stock"] or 0) * int(p["sale_cents"] or 0)
-                     for p in parts)
+    cost_value = sum(round(float(p["stock"] or 0)
+                           * int(p["cost_cents"] or 0)) for p in parts)
+    sale_value = sum(round(float(p["stock"] or 0)
+                           * int(p["sale_cents"] or 0)) for p in parts)
     report["summary"] = [
         ("Peças cadastradas", str(len(parts))),
         ("Em estoque baixo", str(len(low))),
@@ -274,10 +275,11 @@ def _build_estoque(db, report, _start, _end):
     for part in parts:
         is_low = part["stock"] <= part["min_stock"]
         report["rows"].append([
-            part["code"] or "—", part["name"], str(part["stock"]),
-            str(part["min_stock"]), "Estoque baixo" if is_low else "OK",
+            part["code"] or "—", part["name"], format_qty(part["stock"]),
+            format_qty(part["min_stock"]), "Estoque baixo" if is_low else "OK",
             format_brl(part["cost_cents"]), format_brl(part["sale_cents"]),
-            format_brl(int(part["stock"] or 0) * int(part["cost_cents"] or 0)),
+            format_brl(round(float(part["stock"] or 0)
+                             * int(part["cost_cents"] or 0))),
         ])
         report["row_backgrounds"].append("#FEF2F2" if is_low else None)
     if parts:

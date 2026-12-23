@@ -9,12 +9,14 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import math
 import os
 import re
 import secrets
 import shutil
 import sqlite3
 import tempfile
+import unicodedata
 from urllib.parse import quote as _url_quote
 from datetime import date, datetime, timedelta
 
@@ -89,7 +91,8 @@ CREATE TABLE IF NOT EXISTS parts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL, code TEXT DEFAULT '',
     cost_cents INTEGER NOT NULL DEFAULT 0, sale_cents INTEGER NOT NULL DEFAULT 0,
-    stock INTEGER NOT NULL DEFAULT 0, min_stock INTEGER NOT NULL DEFAULT 0
+    stock REAL NOT NULL DEFAULT 0, min_stock REAL NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS appointments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -141,6 +144,33 @@ CREATE TABLE IF NOT EXISTS receivables (
     due_date TEXT, paid_at TEXT, payment_method TEXT DEFAULT '',
     status TEXT NOT NULL DEFAULT 'aberto'
 );
+CREATE TABLE IF NOT EXISTS payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    receivable_id INTEGER NOT NULL REFERENCES receivables(id),
+    amount_cents INTEGER NOT NULL,
+    payment_method TEXT DEFAULT '',
+    paid_at TEXT NOT NULL,
+    reversed_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+CREATE TABLE IF NOT EXISTS stock_movements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    part_id INTEGER NOT NULL REFERENCES parts(id),
+    delta REAL NOT NULL,
+    balance_after REAL NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    os_id INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id INTEGER,
+    action TEXT NOT NULL,
+    entity TEXT NOT NULL DEFAULT '',
+    entity_id INTEGER,
+    detail TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -173,7 +203,7 @@ _BACKUP_SCHEMA = {
                  "description": "TEXT", "active": "INTEGER"},
     "parts": {"id": "INTEGER", "name": "TEXT", "code": "TEXT",
               "cost_cents": "INTEGER", "sale_cents": "INTEGER",
-              "stock": "INTEGER", "min_stock": "INTEGER"},
+              "stock": "REAL", "min_stock": "REAL", "active": "INTEGER"},
     "appointments": {"id": "INTEGER", "client_id": "INTEGER",
                      "vehicle_id": "INTEGER", "service_id": "INTEGER",
                      "date": "TEXT", "time": "TEXT",
@@ -202,12 +232,25 @@ _BACKUP_SCHEMA = {
                     "description": "TEXT", "amount_cents": "INTEGER",
                     "due_date": "TEXT", "paid_at": "TEXT",
                     "payment_method": "TEXT", "status": "TEXT"},
+    "payments": {"id": "INTEGER", "receivable_id": "INTEGER",
+                 "amount_cents": "INTEGER", "payment_method": "TEXT",
+                 "paid_at": "TEXT", "reversed_at": "TEXT",
+                 "created_at": "TEXT"},
+    "stock_movements": {"id": "INTEGER", "part_id": "INTEGER",
+                        "delta": "REAL", "balance_after": "REAL",
+                        "reason": "TEXT", "os_id": "INTEGER",
+                        "created_at": "TEXT"},
+    "audit_log": {"id": "INTEGER", "actor_id": "INTEGER",
+                  "action": "TEXT", "entity": "TEXT",
+                  "entity_id": "INTEGER", "detail": "TEXT",
+                  "created_at": "TEXT"},
     "users": {"id": "INTEGER", "name": "TEXT", "username": "TEXT",
               "username_norm": "TEXT", "password_hash": "TEXT",
               "role": "TEXT", "active": "INTEGER", "created_at": "TEXT",
               "last_login_at": "TEXT"},
 }
-_BACKUP_OPTIONAL_TABLES = {"users"}
+_BACKUP_OPTIONAL_TABLES = {"users", "payments", "stock_movements",
+                          "audit_log"}
 # Chaves estrangeiras obrigatórias: tabela -> {(coluna, tabela_destino)}.
 _BACKUP_FOREIGN_KEYS = {
     "vehicles": {("client_id", "clients")},
@@ -219,6 +262,8 @@ _BACKUP_FOREIGN_KEYS = {
                        ("vehicle_id", "vehicles")},
     "os_items": {("os_id", "service_orders")},
     "receivables": {("os_id", "service_orders")},
+    "payments": {("receivable_id", "receivables")},
+    "stock_movements": {("part_id", "parts")},
 }
 # Colunas que precisam de índice único (placa e usuário sem duplicar).
 _BACKUP_UNIQUE_COLUMNS = {"vehicles": "plate", "users": "username_norm"}
@@ -227,6 +272,19 @@ _BACKUP_UNIQUE_COLUMNS = {"vehicles": "plate", "users": "username_norm"}
 _BACKUP_USER_VERSION = 0
 
 USER_ROLE_LABELS = {"admin": "Administrador", "usuario": "Usuário"}
+
+
+def _normalize_text(value) -> str:
+    text = unicodedata.normalize("NFKD", str(value or ""))
+    return "".join(c for c in text if not unicodedata.combining(c)
+                   ).strip().casefold()
+
+
+def format_qty(value) -> str:
+    """Quantidade para exibição: 2.0 -> '2', 1.5 -> '1,5', 0.25 -> '0,25'."""
+    qty = round(float(value or 0), 3)
+    text = f"{qty:.3f}".rstrip("0").rstrip(".")
+    return (text or "0").replace(".", ",")
 # PBKDF2-HMAC-SHA256: iterações alinhadas à recomendação atual da OWASP
 # para esse algoritmo. A senha nunca é guardada em texto puro: só o
 # resultado com salt aleatório exclusivo de cada usuário.
@@ -284,6 +342,7 @@ def demo_db_path() -> str:
 
 class Database:
     def __init__(self, path: str | None = None):
+        self._actor_id = None
         self._tx_depth = 0
         self._tx_counter = 0
         self.path = path or default_db_path()
@@ -355,6 +414,7 @@ class Database:
 
     def _init_schema(self):
         self.conn.executescript(SCHEMA)
+        self._migrate()
         # Catálogo intencionalmente vazio (Começar do zero marcando
         # "também excluir serviços e preços") não volta sozinho.
         empty_catalog = self._one(
@@ -378,6 +438,145 @@ class Database:
             )
         self._commit()
 
+    def _migrate(self):
+        """Migrações aditivas e idempotentes (Fase 2), sem apagar dados.
+
+        Banco antigo ganha a coluna parts.active e as tabelas novas
+        (criadas pelo SCHEMA); contas já pagas ganham o lançamento de
+        pagamento equivalente, para o saldo derivado fechar com o
+        histórico. Nada é removido nem reescrito.
+        """
+        columns = {row[1] for row in
+                   self.conn.execute("PRAGMA table_info(parts)")}
+        if "active" not in columns:
+            self.conn.execute(
+                "ALTER TABLE parts ADD COLUMN active"
+                " INTEGER NOT NULL DEFAULT 1")
+        # Backfill: conta paga legada sem lançamento vira um pagamento.
+        self.conn.execute(
+            "INSERT INTO payments (receivable_id, amount_cents,"
+            " payment_method, paid_at)"
+            " SELECT r.id, r.amount_cents, r.payment_method,"
+            " COALESCE(r.paid_at, date('now')) FROM receivables r"
+            " WHERE r.status='pago' AND NOT EXISTS"
+            " (SELECT 1 FROM payments p WHERE p.receivable_id=r.id)")
+        # Uma cobrança por OS: índice único parcial, só se a base
+        # legada não tiver duplicidade que o impeça.
+        dup = self.conn.execute(
+            "SELECT COUNT(*) FROM (SELECT os_id FROM receivables"
+            " WHERE os_id IS NOT NULL GROUP BY os_id"
+            " HAVING COUNT(*) > 1)").fetchone()[0]
+        if not dup:
+            self.conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS"
+                " idx_receivables_os_unique ON receivables(os_id)"
+                " WHERE os_id IS NOT NULL")
+        self._commit()
+
+    # ---------- sessão e permissões (A8) ----------
+    def set_actor(self, user_id):
+        """Declara quem está operando (login da interface)."""
+        self._actor_id = user_id
+
+    @property
+    def actor_id(self):
+        return self._actor_id
+
+    def _require_admin_actor(self, action="esta operação"):
+        """Operação restrita: só administrador ativo (A8).
+
+        Enquanto não há usuários (primeira abertura, demonstração,
+        banco anterior ao login) não há quem conferir e a operação
+        segue; havendo usuários, chamada sem ator ou de usuário
+        comum é recusada aqui, na camada de dados.
+        """
+        if not self.has_users():
+            return None
+        actor = self._one("SELECT * FROM users WHERE id=?",
+                          (self._actor_id,))
+        if not actor or not actor["active"] or actor["role"] != "admin":
+            raise ValidationError(
+                f"Somente um administrador pode executar {action}. "
+                "Peça a um administrador do sistema.")
+        return actor
+
+    def _audit(self, action, entity="", entity_id=None, detail=""):
+        self.conn.execute(
+            "INSERT INTO audit_log (actor_id, action, entity,"
+            " entity_id, detail) VALUES (?, ?, ?, ?, ?)",
+            (self._actor_id, action, entity, entity_id, detail))
+
+    @staticmethod
+    def _qty(value, field="Quantidade"):
+        """Quantidade fracionada normalizada (3 casas, A2)."""
+        try:
+            qty = float(value)
+        except (TypeError, ValueError):
+            raise ValidationError(
+                f"{field}: lance um número maior que zero, "
+                "ex.: 1 ou 0,5.", field="qty")
+        if not math.isfinite(qty) or qty <= 0 or qty > 1_000_000:
+            raise ValidationError(
+                f"{field}: deve ser maior que zero, ex.: 1 ou 0,5.",
+                field="qty")
+        qty = round(qty, 3)
+        if qty <= 0:
+            raise ValidationError(
+                f"{field}: quantidade pequena demais; o mínimo "
+                "registrado é 0,001.", field="qty")
+        return qty
+
+    @staticmethod
+    def _stock_value(value, field):
+        try:
+            qty = float(value or 0)
+        except (TypeError, ValueError):
+            raise ValidationError(
+                f"{field}: lance um número maior ou igual a zero, "
+                "ex.: 10 ou 2,5.", field="stock")
+        if not math.isfinite(qty) or qty < 0 or qty > 1_000_000:
+            raise ValidationError(
+                f"{field}: não pode ser negativo. Lance 0 ou um "
+                "número, ex.: 10 ou 2,5.", field="stock")
+        return round(qty, 3)
+
+    @staticmethod
+    def _unit_cents(value):
+        cents = int(value or 0)
+        if cents < 0:
+            raise ValidationError(
+                "Valor unitário: não pode ser negativo. Lance 0 ou "
+                "um valor em reais, ex.: 49,90.", field="price")
+        return cents
+
+    def _move_stock(self, part_id, delta, reason, os_id=None):
+        """Ajusta o saldo fracionado e registra a movimentação (A2)."""
+        part = self.get_part(part_id)
+        if not part:
+            raise ValidationError("Peça não encontrada.")
+        delta = round(float(delta), 3)
+        balance = round(float(part["stock"] or 0) + delta, 3)
+        if balance < 0:
+            raise ValidationError(
+                f"Estoque insuficiente de '{part['name']}': "
+                f"{format_qty(part['stock'])} unidade(s) disponível(is).")
+        self.conn.execute(
+            "UPDATE parts SET stock=? WHERE id=?", (balance, part_id))
+        self.conn.execute(
+            "INSERT INTO stock_movements (part_id, delta,"
+            " balance_after, reason, os_id) VALUES (?, ?, ?, ?, ?)",
+            (part_id, delta, balance, reason, os_id))
+        return balance
+
+    def stock_movements(self, part_id=None):
+        sql = ("SELECT m.*, p.name AS part_name FROM stock_movements m"
+               " JOIN parts p ON p.id = m.part_id")
+        params = []
+        if part_id:
+            sql += " WHERE m.part_id=?"
+            params.append(part_id)
+        return self._rows(sql + " ORDER BY m.id", params)
+
     # ---------- helpers ----------
     def _rows(self, sql, params=()):
         return [dict(r) for r in self.conn.execute(sql, params).fetchall()]
@@ -399,6 +598,8 @@ class Database:
         return {r["key"]: r["value"] for r in self._rows("SELECT * FROM settings")}
 
     def save_settings(self, values: dict):
+        if any(not str(k).startswith("license_") for k in values):
+            self._require_admin_actor("alterar as configurações")
         for key, value in values.items():
             self.conn.execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?)"
@@ -494,6 +695,7 @@ class Database:
             " role, active) VALUES (?, ?, ?, ?, 'admin', 1)",
             (name, username, username.casefold(), hash_password(password)))
         self._commit()
+        self.set_actor(cur.lastrowid)
         return self.get_user(cur.lastrowid)
 
     def authenticate(self, username, password):
@@ -518,6 +720,7 @@ class Database:
             "UPDATE users SET last_login_at=? WHERE id=?",
             (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), row["id"]))
         self._commit()
+        self.set_actor(row["id"])
         return self.get_user(row["id"])
 
     def create_user(self, actor_id, name, username, password, confirmation,
@@ -633,6 +836,9 @@ class Database:
             return self._delete_client(client_id)
 
     def _delete_client(self, client_id):
+        self._require_admin_actor("excluir clientes")
+        if not self.get_client(client_id):
+            raise ValidationError("Cliente não encontrado.")
         used = self._one(
             "SELECT (SELECT COUNT(*) FROM service_orders WHERE client_id=?) +"
             " (SELECT COUNT(*) FROM appointments WHERE client_id=?) +"
@@ -667,8 +873,11 @@ class Database:
         clients = self._rows(sql, params)
         for client in clients:
             client["total_spent_cents"] = self._one(
-                "SELECT COALESCE(SUM(amount_cents), 0) AS total FROM receivables r"
-                " JOIN service_orders o ON o.id = r.os_id WHERE o.client_id = ?",
+                "SELECT COALESCE(SUM(p.amount_cents), 0) AS total"
+                " FROM payments p"
+                " JOIN receivables r ON r.id = p.receivable_id"
+                " JOIN service_orders o ON o.id = r.os_id"
+                " WHERE o.client_id = ? AND p.reversed_at IS NULL",
                 (client["id"],),
             )["total"]
         return clients
@@ -707,14 +916,21 @@ class Database:
         self._commit()
 
     def delete_vehicle(self, vehicle_id):
+        self._require_admin_actor("excluir veículos")
+        if not self._one("SELECT id FROM vehicles WHERE id=?",
+                         (vehicle_id,)):
+            raise ValidationError("Veículo não encontrado.")
         used = self._one(
             "SELECT (SELECT COUNT(*) FROM service_orders WHERE vehicle_id=?) +"
-            " (SELECT COUNT(*) FROM appointments WHERE vehicle_id=?) AS n",
-            (vehicle_id, vehicle_id),
+            " (SELECT COUNT(*) FROM appointments WHERE vehicle_id=?) +"
+            " (SELECT COUNT(*) FROM quotes WHERE vehicle_id=?) AS n",
+            (vehicle_id, vehicle_id, vehicle_id),
         )["n"]
         if used:
             raise ValidationError(
-                "Este veículo já tem agendamentos ou ordens de serviço e não pode ser excluído."
+                "Este veículo já tem agendamentos, orçamentos ou ordens "
+                "de serviço e não pode ser excluído, para preservar o "
+                "histórico."
             )
         self.conn.execute("DELETE FROM vehicles WHERE id=?", (vehicle_id,))
         self._commit()
@@ -746,6 +962,7 @@ class Database:
 
     # ---------- serviços e peças ----------
     def create_service(self, name, category="Geral", price_cents=0, duration_min=60, description=""):
+        self._require_admin_actor("cadastrar serviços e preços")
         name = self._require(name, "o nome do serviço")
         if price_cents < 0:
             raise ValidationError("Preço: não pode ser negativo. Lance um valor em reais, ex.: 180,00.", field="price")
@@ -760,6 +977,7 @@ class Database:
 
     def update_service(self, service_id, name, category="Geral", price_cents=0,
                        duration_min=60, description=""):
+        self._require_admin_actor("alterar serviços e preços")
         name = self._require(name, "o nome do serviço")
         if price_cents < 0:
             raise ValidationError("Preço: não pode ser negativo. Lance um valor em reais, ex.: 180,00.", field="price")
@@ -772,6 +990,7 @@ class Database:
         self._commit()
 
     def delete_service(self, service_id):
+        self._require_admin_actor("excluir serviços")
         self.conn.execute("UPDATE services SET active=0 WHERE id=?", (service_id,))
         self._commit()
 
@@ -803,42 +1022,101 @@ class Database:
         return duration if duration > 0 else int(default or 60)
 
     def create_part(self, name, code="", cost_cents=0, sale_cents=0, stock=0, min_stock=0):
+        self._require_admin_actor("cadastrar peças e estoque")
         name = self._require(name, "o nome da peça")
-        if min(cost_cents, sale_cents, stock, min_stock) < 0:
+        if min(int(cost_cents or 0), int(sale_cents or 0)) < 0:
             raise ValidationError(
-                "Preços e quantidades não podem ser negativos. Confira "
-                "custo, preço de venda, estoque e estoque mínimo.")
-        cur = self.conn.execute(
-            "INSERT INTO parts (name, code, cost_cents, sale_cents, stock, min_stock)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (name, code.strip(), int(cost_cents), int(sale_cents), int(stock), int(min_stock)),
-        )
-        self._commit()
-        return cur.lastrowid
+                "Preços não podem ser negativos. Confira custo e "
+                "preço de venda.")
+        stock = self._stock_value(stock, "Estoque atual")
+        min_stock = self._stock_value(min_stock, "Estoque mínimo")
+        with self._atomic():
+            cur = self.conn.execute(
+                "INSERT INTO parts (name, code, cost_cents, sale_cents,"
+                " stock, min_stock) VALUES (?, ?, ?, ?, ?, ?)",
+                (name, code.strip(), int(cost_cents), int(sale_cents),
+                 stock, min_stock),
+            )
+            if stock:
+                self.conn.execute(
+                    "INSERT INTO stock_movements (part_id, delta,"
+                    " balance_after, reason) VALUES (?, ?, ?, 'entrada')",
+                    (cur.lastrowid, stock, stock))
+            self._commit()
+            return cur.lastrowid
 
     def update_part(self, part_id, name, code="", cost_cents=0, sale_cents=0, stock=0, min_stock=0):
+        self._require_admin_actor("alterar peças e estoque")
         name = self._require(name, "o nome da peça")
-        if min(cost_cents, sale_cents, stock, min_stock) < 0:
+        if min(int(cost_cents or 0), int(sale_cents or 0)) < 0:
             raise ValidationError(
-                "Preços e quantidades não podem ser negativos. Confira "
-                "custo, preço de venda, estoque e estoque mínimo.")
-        self.conn.execute(
-            "UPDATE parts SET name=?, code=?, cost_cents=?, sale_cents=?, stock=?,"
-            " min_stock=? WHERE id=?",
-            (name, code.strip(), int(cost_cents), int(sale_cents), int(stock),
-             int(min_stock), part_id),
-        )
-        self._commit()
+                "Preços não podem ser negativos. Confira custo e "
+                "preço de venda.")
+        stock = self._stock_value(stock, "Estoque atual")
+        min_stock = self._stock_value(min_stock, "Estoque mínimo")
+        part = self.get_part(part_id)
+        if not part:
+            raise ValidationError("Peça não encontrada.")
+        with self._atomic():
+            self.conn.execute(
+                "UPDATE parts SET name=?, code=?, cost_cents=?,"
+                " sale_cents=?, stock=?, min_stock=? WHERE id=?",
+                (name, code.strip(), int(cost_cents), int(sale_cents),
+                 stock, min_stock, part_id),
+            )
+            delta = round(stock - float(part["stock"] or 0), 3)
+            if delta:
+                self.conn.execute(
+                    "INSERT INTO stock_movements (part_id, delta,"
+                    " balance_after, reason) VALUES (?, ?, ?, 'ajuste')",
+                    (part_id, delta, stock))
+            self._commit()
+
+    def adjust_stock(self, part_id, delta, reason="entrada"):
+        """Entrada/ajuste manual de estoque fracionado (admin)."""
+        self._require_admin_actor("movimentar o estoque")
+        try:
+            delta = float(delta)
+        except (TypeError, ValueError):
+            raise ValidationError(
+                "Quantidade: lance um número, ex.: 2,5 para entrada "
+                "ou -1 para saída.", field="qty")
+        if not math.isfinite(delta) or round(delta, 3) == 0:
+            raise ValidationError(
+                "Quantidade: lance um número diferente de zero, "
+                "ex.: 2,5.", field="qty")
+        with self._atomic():
+            balance = self._move_stock(part_id, delta, reason or "ajuste")
+            self._commit()
+            return balance
 
     def delete_part(self, part_id):
-        self.conn.execute("DELETE FROM parts WHERE id=?", (part_id,))
+        """Peça usada em OS é desativada; sem uso, é excluída."""
+        self._require_admin_actor("excluir peças")
+        if not self.get_part(part_id):
+            raise ValidationError("Peça não encontrada.")
+        used = self._one(
+            "SELECT COUNT(*) AS n FROM os_items"
+            " WHERE kind='peca' AND ref_id=?", (part_id,))["n"]
+        if used:
+            self.conn.execute(
+                "UPDATE parts SET active=0 WHERE id=?", (part_id,))
+        else:
+            with self._atomic():
+                self.conn.execute(
+                    "DELETE FROM stock_movements WHERE part_id=?",
+                    (part_id,))
+                self.conn.execute(
+                    "DELETE FROM parts WHERE id=?", (part_id,))
         self._commit()
 
-    def list_parts(self, search=""):
-        sql = "SELECT * FROM parts"
+    def list_parts(self, search="", include_inactive=False):
+        sql = "SELECT * FROM parts WHERE 1=1"
         params = []
+        if not include_inactive:
+            sql += " AND COALESCE(active, 1) = 1"
         if search.strip():
-            sql += " WHERE name LIKE ? OR code LIKE ?"
+            sql += " AND (name LIKE ? OR code LIKE ?)"
             term = f"%{search.strip()}%"
             params = [term, term]
         return self._rows(sql + " ORDER BY name", params)
@@ -852,7 +1130,8 @@ class Database:
         start = time_to_minutes(time_hhmm)
         end = start + int(duration_min or 60)
         others = self._rows(
-            "SELECT * FROM appointments WHERE date=? AND status='agendado'", (date_iso,)
+            "SELECT * FROM appointments WHERE date=?"
+            " AND status IN ('agendado', 'checkin')", (date_iso,)
         )
         for other in others:
             if ignore_id and other["id"] == ignore_id:
@@ -861,8 +1140,9 @@ class Database:
             o_end = o_start + int(other["duration_min"] or 60)
             if start >= o_end or o_start >= end:
                 continue
-            same_responsible = (other["responsible"] or "").strip().lower() == \
-                (responsible or "").strip().lower()
+            same_responsible = _normalize_text(other["responsible"]) == \
+                _normalize_text(responsible) and bool(
+                    _normalize_text(responsible))
             same_vehicle = vehicle_id and other["vehicle_id"] == vehicle_id
             if same_responsible or same_vehicle:
                 client = self.get_client(other["client_id"])
@@ -892,6 +1172,10 @@ class Database:
         if not self.get_client(client_id):
             raise ValidationError("Cliente: selecione um cliente da lista.", field="client")
         self._validate_vehicle_belongs_to_client(client_id, vehicle_id)
+        if service_id and not self.get_service(service_id):
+            raise ValidationError(
+                "Serviço: selecione um serviço da lista.",
+                field="service")
         date_iso = parse_date(date_text, "Data", field_key="date")
         time_hhmm = parse_time(time_text, "Hora", field_key="time")
         duration_min = int(duration_min or 60)
@@ -910,8 +1194,18 @@ class Database:
         return cur.lastrowid
 
     def cancel_appointment(self, appointment_id):
+        appt = self._one(
+            "SELECT * FROM appointments WHERE id=?", (appointment_id,))
+        if not appt:
+            raise ValidationError("Agendamento não encontrado.")
+        if appt["status"] == "cancelado":
+            return  # idempotente
+        if appt["status"] != "agendado":
+            raise ValidationError(
+                "Este agendamento já fez check-in e não pode ser "
+                "cancelado. Cancele a ordem de serviço, se for o caso.")
         self.conn.execute(
-            "UPDATE appointments SET status='cancelado' WHERE id=? AND status='agendado'",
+            "UPDATE appointments SET status='cancelado' WHERE id=?",
             (appointment_id,),
         )
         self._commit()
@@ -981,6 +1275,13 @@ class Database:
             raise ValidationError("Cliente: selecione um cliente da lista.", field="client")
         if _validate_vehicle:
             self._validate_vehicle_belongs_to_client(client_id, vehicle_id)
+            if appointment_id and not self._one(
+                    "SELECT id FROM appointments WHERE id=?",
+                    (appointment_id,)):
+                raise ValidationError("Agendamento não encontrado.")
+            if quote_id and not self._one(
+                    "SELECT id FROM quotes WHERE id=?", (quote_id,)):
+                raise ValidationError("Orçamento não encontrado.")
         cur = self.conn.execute(
             "INSERT INTO service_orders (client_id, vehicle_id, mechanic, problem, km,"
             " appointment_id, quote_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -1026,6 +1327,16 @@ class Database:
         order = self.get_service_order(os_id)
         if not order:
             raise ValidationError("Ordem de serviço não encontrada.")
+        if order["status"] in ("entregue", "cancelada"):
+            raise ValidationError(
+                "OS entregue/cancelada não pode ser alterada. "
+                "Um administrador pode reabrir a OS com motivo "
+                "registrado, se houver correção necessária.")
+        if (discount_cents is not None
+                and int(discount_cents) > int(round(self.os_subtotal(os_id)))):
+            raise ValidationError(
+                "Desconto (R$): maior que o subtotal da OS. "
+                "Confira o valor lançado.", field="discount")
         self.conn.execute(
             "UPDATE service_orders SET mechanic=?, problem=?, diagnosis=?, km=?,"
             " discount_cents=? WHERE id=?",
@@ -1099,27 +1410,17 @@ class Database:
         if order["status"] in ("entregue", "cancelada"):
             raise ValidationError("Não é possível alterar itens de OS entregue/cancelada.")
         description = self._require(description, "a descrição do item")
-        qty = float(qty or 0)
-        if qty <= 0:
-            raise ValidationError(
-                "Quantidade: deve ser maior que zero, ex.: 1 ou 0,5.",
-                field="qty")
+        qty = self._qty(qty)
+        unit_cents = self._unit_cents(unit_cents)
         if kind == "peca" and ref_id:
             part = self.get_part(ref_id)
             if not part:
                 raise ValidationError("Peça não encontrada.")
-            if part["stock"] < qty:
-                raise ValidationError(
-                    f"Estoque insuficiente de '{part['name']}':"
-                    f" {part['stock']} unidade(s) disponível(is)."
-                )
-            self.conn.execute(
-                "UPDATE parts SET stock = stock - ? WHERE id=?", (int(qty), ref_id)
-            )
+            self._move_stock(ref_id, -qty, "baixa_os", os_id=os_id)
         cur = self.conn.execute(
             "INSERT INTO os_items (os_id, kind, ref_id, description, qty, unit_cents)"
             " VALUES (?, ?, ?, ?, ?, ?)",
-            (os_id, kind, ref_id, description, qty, int(unit_cents)),
+            (os_id, kind, ref_id, description, qty, unit_cents),
         )
         self._commit()
         return cur.lastrowid
@@ -1133,13 +1434,83 @@ class Database:
         item = self._one("SELECT * FROM os_items WHERE id=?", (item_id,))
         if not item:
             return
-        if item["kind"] == "peca" and item["ref_id"]:
-            self.conn.execute(
-                "UPDATE parts SET stock = stock + ? WHERE id=?",
-                (int(item["qty"]), item["ref_id"]),
-            )
+        order = self.get_service_order(item["os_id"])
+        if order and order["status"] in ("entregue", "cancelada"):
+            raise ValidationError(
+                "Não é possível remover itens de OS entregue/cancelada. "
+                "Um administrador pode reabrir a OS com motivo "
+                "registrado, se houver correção necessária.")
+        if item["kind"] == "peca" and item["ref_id"] and self.get_part(
+                item["ref_id"]):
+            self._move_stock(item["ref_id"], float(item["qty"]),
+                             "devolucao_os", os_id=item["os_id"])
         self.conn.execute("DELETE FROM os_items WHERE id=?", (item_id,))
         self._commit()
+
+    def cancel_service_order(self, os_id, reason=""):
+        """Cancela OS aberta devolvendo as peças ao estoque (admin)."""
+        self._require_admin_actor("cancelar ordens de serviço")
+        with self._atomic():
+            order = self.get_service_order(os_id)
+            if not order:
+                raise ValidationError("Ordem de serviço não encontrada.")
+            if order["status"] == "cancelada":
+                return
+            if order["status"] == "entregue":
+                raise ValidationError(
+                    "OS entregue não pode ser cancelada. Reabra a OS "
+                    "com motivo registrado, se for o caso.")
+            for item in self.os_items(os_id):
+                if (item["kind"] == "peca" and item["ref_id"]
+                        and self.get_part(item["ref_id"])):
+                    self._move_stock(item["ref_id"], float(item["qty"]),
+                                     "cancelamento_os", os_id=os_id)
+            self.conn.execute(
+                "UPDATE service_orders SET status='cancelada'"
+                " WHERE id=?", (os_id,))
+            self._audit("cancelar_os", "service_orders", os_id,
+                        str(reason or ""))
+            self._commit()
+
+    def reopen_service_order(self, os_id, reason=""):
+        """Reabre OS entregue (admin, motivo registrado em audit_log).
+
+        A conta a receber em aberto é cancelada; se já houve
+        pagamento, a reabertura é recusada até o estorno, para o
+        histórico financeiro nunca divergir em silêncio (A3).
+        """
+        self._require_admin_actor("reabrir ordens de serviço")
+        reason = self._require(reason, "o motivo da reabertura",
+                               "reason")
+        with self._atomic():
+            order = self.get_service_order(os_id)
+            if not order:
+                raise ValidationError("Ordem de serviço não encontrada.")
+            if order["status"] != "entregue":
+                raise ValidationError(
+                    "Só é possível reabrir uma OS entregue.")
+            rec = self._one(
+                "SELECT * FROM receivables WHERE os_id=?"
+                " AND status != 'cancelado'", (os_id,))
+            if rec:
+                paid = self._paid_cents(rec["id"])
+                if paid > 0:
+                    raise ValidationError(
+                        "Esta OS já tem pagamento registrado. Estorne "
+                        "o pagamento antes de reabrir a OS.")
+                self.conn.execute(
+                    "UPDATE receivables SET status='cancelado'"
+                    " WHERE id=?", (rec["id"],))
+            self.conn.execute(
+                "UPDATE service_orders SET status='pronto',"
+                " delivered_at=NULL WHERE id=?", (os_id,))
+            if order["appointment_id"]:
+                self.conn.execute(
+                    "UPDATE appointments SET status='checkin'"
+                    " WHERE id=? AND status='concluido'",
+                    (order["appointment_id"],))
+            self._audit("reabrir_os", "service_orders", os_id, reason)
+            self._commit()
 
     def deliver_service_order(self, os_id, due_days=0):
         """Entrega atômica: cobrança, status da OS e agendamento."""
@@ -1153,7 +1524,8 @@ class Database:
             raise ValidationError("Ordem de serviço não encontrada.")
         if order["status"] == "entregue":
             existing = self._one(
-                "SELECT id FROM receivables WHERE os_id=?", (os_id,)
+                "SELECT id FROM receivables WHERE os_id=?"
+                " AND status != 'cancelado'", (os_id,)
             )
             return existing["id"] if existing else None
         if order["status"] != "pronto":
@@ -1163,11 +1535,29 @@ class Database:
             )
         total = self.os_total(os_id)
         due = (date.today() + timedelta(days=int(due_days or 0))).isoformat()
-        cur = self.conn.execute(
-            "INSERT INTO receivables (os_id, description, amount_cents, due_date)"
-            " VALUES (?, ?, ?, ?)",
-            (os_id, f"OS #{os_id} — {order['client_name']}", total, due),
-        )
+        receivable_id = None
+        if total > 0:
+            # Reaproveita conta cancelada de reabertura anterior, para
+            # nunca haver duas cobranças da mesma OS.
+            cancelled = self._one(
+                "SELECT id FROM receivables WHERE os_id=?"
+                " AND status='cancelado'", (os_id,))
+            if cancelled:
+                self.conn.execute(
+                    "UPDATE receivables SET description=?,"
+                    " amount_cents=?, due_date=?, paid_at=NULL,"
+                    " payment_method='', status='aberto' WHERE id=?",
+                    (f"OS #{os_id} — {order['client_name']}", total, due,
+                     cancelled["id"]))
+                receivable_id = cancelled["id"]
+            else:
+                cur = self.conn.execute(
+                    "INSERT INTO receivables (os_id, description,"
+                    " amount_cents, due_date) VALUES (?, ?, ?, ?)",
+                    (os_id, f"OS #{os_id} — {order['client_name']}",
+                     total, due),
+                )
+                receivable_id = cur.lastrowid
         self.conn.execute(
             "UPDATE service_orders SET status='entregue', delivered_at=? WHERE id=?",
             (today_iso(), os_id),
@@ -1178,7 +1568,7 @@ class Database:
                 (order["appointment_id"],),
             )
         self._commit()
-        return cur.lastrowid
+        return receivable_id
 
     # ---------- orçamentos ----------
     def create_quote(self, client_id, vehicle_id=None, valid_until=None,
@@ -1200,6 +1590,19 @@ class Database:
         self._commit()
         return cur.lastrowid
 
+    _QUOTE_OPEN = ("rascunho", "enviado")
+    _QUOTE_TRANSITIONS = {
+        "rascunho": {"rascunho", "enviado", "recusado", "vencido"},
+        "enviado": {"enviado", "rascunho", "recusado", "vencido"},
+    }
+
+    def _require_quote_open(self, quote):
+        if quote["status"] not in self._QUOTE_OPEN:
+            raise ValidationError(
+                "Orçamento aprovado/recusado/vencido não pode ser "
+                "alterado. Um administrador pode reabrir um orçamento "
+                "recusado/vencido com motivo registrado.")
+
     def update_quote(self, quote_id, status=None, valid_until=None, discount_cents=None,
                      notes=None):
         if discount_cents is not None and int(discount_cents) < 0:
@@ -1211,6 +1614,22 @@ class Database:
             raise ValidationError("Orçamento não encontrado.")
         if status and status not in QUOTE_STATUS_LABELS:
             raise ValidationError(f"Status de orçamento inválido: {status}.")
+        self._require_quote_open(quote)
+        if status and status not in self._QUOTE_TRANSITIONS.get(
+                quote["status"], set()):
+            raise ValidationError(
+                "Use o botão Aprovar para aprovar o orçamento; o "
+                "status não pode ser alterado diretamente para "
+                f"'{QUOTE_STATUS_LABELS[status]}'.")
+        if discount_cents is not None:
+            subtotal = self._one(
+                "SELECT COALESCE(SUM(qty * unit_cents), 0) AS total"
+                " FROM quote_items WHERE quote_id=?",
+                (quote_id,))["total"]
+            if int(discount_cents) > int(round(subtotal)):
+                raise ValidationError(
+                    "Desconto (R$): maior que o subtotal do orçamento. "
+                    "Confira o valor lançado.", field="discount")
         self.conn.execute(
             "UPDATE quotes SET status=?, valid_until=?, discount_cents=?, notes=? WHERE id=?",
             (
@@ -1224,11 +1643,34 @@ class Database:
         self._commit()
 
     def delete_quote(self, quote_id):
+        self._require_admin_actor("excluir orçamentos")
         quote = self.get_quote(quote_id)
-        if quote and quote["service_order_id"]:
-            raise ValidationError("Orçamento já convertido em OS não pode ser excluído.")
+        if not quote:
+            raise ValidationError("Orçamento não encontrado.")
+        if quote["service_order_id"] or quote["status"] == "aprovado":
+            raise ValidationError(
+                "Orçamento aprovado/convertido em OS não pode ser "
+                "excluído, para preservar o histórico.")
         self.conn.execute("DELETE FROM quotes WHERE id=?", (quote_id,))
         self._commit()
+
+    def reopen_quote(self, quote_id, reason=""):
+        """Reabre orçamento recusado/vencido para rascunho (admin)."""
+        self._require_admin_actor("reabrir orçamentos")
+        reason = self._require(reason, "o motivo da reabertura",
+                               "reason")
+        quote = self.get_quote(quote_id)
+        if not quote:
+            raise ValidationError("Orçamento não encontrado.")
+        if quote["status"] not in ("recusado", "vencido"):
+            raise ValidationError(
+                "Só é possível reabrir orçamento recusado ou vencido.")
+        with self._atomic():
+            self.conn.execute(
+                "UPDATE quotes SET status='rascunho' WHERE id=?",
+                (quote_id,))
+            self._audit("reabrir_orcamento", "quotes", quote_id, reason)
+            self._commit()
 
     def get_quote(self, quote_id):
         quote = self._one(
@@ -1273,22 +1715,29 @@ class Database:
         return max(0, int(round(subtotal)) - int(discount or 0))
 
     def add_quote_item(self, quote_id, description, qty=1, unit_cents=0, service_id=None):
-        if not self.get_quote(quote_id):
+        quote = self.get_quote(quote_id)
+        if not quote:
             raise ValidationError("Orçamento não encontrado.")
+        self._require_quote_open(quote)
         description = self._require(description, "a descrição do item")
-        if float(qty or 0) <= 0:
-            raise ValidationError(
-                "Quantidade: deve ser maior que zero, ex.: 1 ou 0,5.",
-                field="qty")
+        qty = self._qty(qty)
+        unit_cents = self._unit_cents(unit_cents)
         cur = self.conn.execute(
             "INSERT INTO quote_items (quote_id, service_id, description, qty, unit_cents)"
             " VALUES (?, ?, ?, ?, ?)",
-            (quote_id, service_id, description, float(qty), int(unit_cents)),
+            (quote_id, service_id, description, qty, unit_cents),
         )
         self._commit()
         return cur.lastrowid
 
     def remove_quote_item(self, item_id):
+        item = self._one("SELECT * FROM quote_items WHERE id=?",
+                         (item_id,))
+        if not item:
+            return
+        quote = self.get_quote(item["quote_id"])
+        if quote:
+            self._require_quote_open(quote)
         self.conn.execute("DELETE FROM quote_items WHERE id=?", (item_id,))
         self._commit()
 
@@ -1304,6 +1753,15 @@ class Database:
             raise ValidationError("Orçamento não encontrado.")
         if quote["service_order_id"]:
             return quote["service_order_id"]
+        if quote["status"] not in self._QUOTE_OPEN:
+            raise ValidationError(
+                "Só é possível aprovar orçamento em rascunho ou "
+                "enviado. Este orçamento está "
+                f"'{QUOTE_STATUS_LABELS.get(quote['status'], quote['status'])}'.")
+        if quote["valid_until"] and quote["valid_until"] < today_iso():
+            raise ValidationError(
+                "Este orçamento está vencido. Atualize a validade ou "
+                "gere um novo orçamento antes de aprovar.")
         items = self.quote_items(quote_id)
         if not items:
             raise ValidationError("Adicione ao menos um item antes de aprovar o orçamento.")
@@ -1330,56 +1788,161 @@ class Database:
         return os_id
 
     # ---------- financeiro ----------
+    def _paid_cents(self, receivable_id):
+        return self._one(
+            "SELECT COALESCE(SUM(amount_cents), 0) AS total"
+            " FROM payments WHERE receivable_id=?"
+            " AND reversed_at IS NULL", (receivable_id,))["total"]
+
     def list_receivables(self, status=None):
         sql = "SELECT * FROM receivables WHERE 1=1"
         params = []
-        if status:
+        if status == "aberto":
+            sql += " AND status IN ('aberto', 'parcial')"
+        elif status:
             sql += " AND status=?"
             params.append(status)
-        return self._rows(sql + " ORDER BY COALESCE(paid_at, due_date), id", params)
+        rows = self._rows(
+            sql + " ORDER BY COALESCE(paid_at, due_date), id", params)
+        for row in rows:
+            row["paid_cents"] = self._paid_cents(row["id"])
+            row["balance_cents"] = max(
+                0, row["amount_cents"] - row["paid_cents"])
+        return rows
 
-    def register_payment(self, receivable_id, payment_method="Pix", paid_date=None):
-        rec = self._one("SELECT * FROM receivables WHERE id=?", (receivable_id,))
-        if not rec:
-            raise ValidationError("Conta a receber não encontrada.")
-        if rec["status"] == "pago":
-            raise ValidationError("Esta conta já está paga.")
+    def list_payments(self, receivable_id=None):
+        sql = ("SELECT p.*, r.description FROM payments p"
+               " JOIN receivables r ON r.id = p.receivable_id")
+        params = []
+        if receivable_id:
+            sql += " WHERE p.receivable_id=?"
+            params.append(receivable_id)
+        return self._rows(sql + " ORDER BY p.paid_at, p.id", params)
+
+    def _refresh_receivable(self, receivable_id):
+        rec = self._one("SELECT * FROM receivables WHERE id=?",
+                        (receivable_id,))
+        paid = self._paid_cents(receivable_id)
+        last = self._one(
+            "SELECT * FROM payments WHERE receivable_id=?"
+            " AND reversed_at IS NULL ORDER BY paid_at DESC, id DESC"
+            " LIMIT 1", (receivable_id,))
+        if rec["status"] == "cancelado":
+            status = "cancelado"
+        elif paid >= rec["amount_cents"] and rec["amount_cents"] > 0:
+            status = "pago"
+        elif paid > 0:
+            status = "parcial"
+        else:
+            status = "aberto"
         self.conn.execute(
-            "UPDATE receivables SET status='pago', paid_at=?, payment_method=? WHERE id=?",
-            (parse_date(paid_date, "Data do pagamento", field_key="date") if paid_date else today_iso(),
-             (payment_method or "Pix").strip(), receivable_id),
-        )
-        self._commit()
+            "UPDATE receivables SET status=?, paid_at=?,"
+            " payment_method=? WHERE id=?",
+            (status,
+             last["paid_at"] if last else None,
+             last["payment_method"] if last else "",
+             receivable_id))
+        return status
+
+    def register_payment(self, receivable_id, payment_method="Pix",
+                         paid_date=None, amount_cents=None):
+        """Registra recebimento total ou parcial, sem duplicar.
+
+        Sem amount_cents, quita o saldo restante (comportamento
+        anterior). Valor maior que o saldo e data futura são
+        recusados; conta paga/cancelada não recebe de novo.
+        """
+        with self._atomic():
+            rec = self._one("SELECT * FROM receivables WHERE id=?",
+                            (receivable_id,))
+            if not rec:
+                raise ValidationError("Conta a receber não encontrada.")
+            if rec["status"] == "cancelado":
+                raise ValidationError(
+                    "Esta conta foi cancelada e não pode receber "
+                    "pagamento.")
+            balance = rec["amount_cents"] - self._paid_cents(receivable_id)
+            if balance <= 0:
+                raise ValidationError("Esta conta já está paga.")
+            amount = balance if amount_cents is None else int(amount_cents)
+            if amount <= 0:
+                raise ValidationError(
+                    "Valor do pagamento: deve ser maior que zero, "
+                    "ex.: 50,00.", field="amount")
+            if amount > balance:
+                raise ValidationError(
+                    "Valor do pagamento: maior que o saldo em aberto "
+                    f"da conta. Confira o valor lançado.",
+                    field="amount")
+            paid_iso = (parse_date(paid_date, "Data do pagamento",
+                                   field_key="date")
+                        if paid_date else today_iso())
+            if paid_iso > today_iso():
+                raise ValidationError(
+                    "Data do pagamento: não pode ser uma data futura. "
+                    "Confira a data lançada.", field="date")
+            cur = self.conn.execute(
+                "INSERT INTO payments (receivable_id, amount_cents,"
+                " payment_method, paid_at) VALUES (?, ?, ?, ?)",
+                (receivable_id, amount,
+                 (payment_method or "Pix").strip(), paid_iso))
+            self._refresh_receivable(receivable_id)
+            self._commit()
+            return cur.lastrowid
+
+    def reverse_payment(self, payment_id, reason=""):
+        """Estorna um lançamento sem apagá-lo (admin, com registro)."""
+        self._require_admin_actor("estornar pagamentos")
+        with self._atomic():
+            payment = self._one(
+                "SELECT * FROM payments WHERE id=?", (payment_id,))
+            if not payment:
+                raise ValidationError("Pagamento não encontrado.")
+            if payment["reversed_at"]:
+                raise ValidationError("Este pagamento já foi estornado.")
+            self.conn.execute(
+                "UPDATE payments SET reversed_at=? WHERE id=?",
+                (datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                 payment_id))
+            self._refresh_receivable(payment["receivable_id"])
+            self._audit("estornar_pagamento", "payments", payment_id,
+                        str(reason or ""))
+            self._commit()
 
     def financial_summary(self, start_iso=None, end_iso=None):
         first, last = month_bounds(today_iso())
         start_iso = start_iso or first
         end_iso = end_iso or last
         received = self._one(
-            "SELECT COALESCE(SUM(amount_cents),0) AS total, COUNT(*) AS n FROM receivables"
-            " WHERE status='pago' AND paid_at BETWEEN ? AND ?",
+            "SELECT COALESCE(SUM(amount_cents),0) AS total,"
+            " COUNT(*) AS n FROM payments"
+            " WHERE reversed_at IS NULL AND paid_at BETWEEN ? AND ?",
             (start_iso, end_iso),
         )
-        open_rec = self._one(
-            "SELECT COALESCE(SUM(amount_cents),0) AS total, COUNT(*) AS n FROM receivables"
-            " WHERE status='aberto'"
-        )
-        overdue = self._one(
-            "SELECT COALESCE(SUM(amount_cents),0) AS total, COUNT(*) AS n FROM receivables"
-            " WHERE status='aberto' AND due_date < ?",
-            (today_iso(),),
-        )
+        open_rows = self._rows(
+            "SELECT r.amount_cents - COALESCE((SELECT"
+            " SUM(p.amount_cents) FROM payments p"
+            " WHERE p.receivable_id=r.id AND p.reversed_at IS NULL), 0)"
+            " AS balance, r.due_date FROM receivables r"
+            " WHERE r.status IN ('aberto', 'parcial')")
+        open_total = sum(max(0, r["balance"]) for r in open_rows)
+        overdue_rows = [r for r in open_rows
+                        if r["due_date"] and r["due_date"] < today_iso()
+                        and r["balance"] > 0]
         by_method = self._rows(
-            "SELECT payment_method, COALESCE(SUM(amount_cents),0) AS total"
-            " FROM receivables WHERE status='pago' AND paid_at BETWEEN ? AND ?"
+            "SELECT payment_method, COALESCE(SUM(amount_cents),0)"
+            " AS total FROM payments"
+            " WHERE reversed_at IS NULL AND paid_at BETWEEN ? AND ?"
             " GROUP BY payment_method ORDER BY total DESC",
             (start_iso, end_iso),
         )
         return {
             "start": start_iso, "end": end_iso,
-            "received_cents": received["total"], "received_count": received["n"],
-            "open_cents": open_rec["total"], "open_count": open_rec["n"],
-            "overdue_cents": overdue["total"], "overdue_count": overdue["n"],
+            "received_cents": received["total"],
+            "received_count": received["n"],
+            "open_cents": open_total, "open_count": len(open_rows),
+            "overdue_cents": sum(r["balance"] for r in overdue_rows),
+            "overdue_count": len(overdue_rows),
             "by_method": by_method,
         }
 
@@ -1392,8 +1955,8 @@ class Database:
         pending_quotes = [q for q in self.list_quotes()
                           if q["status"] in ("rascunho", "enviado")]
         revenue = self._one(
-            "SELECT COALESCE(SUM(amount_cents),0) AS total FROM receivables"
-            " WHERE status='pago' AND paid_at BETWEEN ? AND ?",
+            "SELECT COALESCE(SUM(amount_cents),0) AS total FROM payments"
+            " WHERE reversed_at IS NULL AND paid_at BETWEEN ? AND ?",
             (first, last),
         )["total"]
         delivered_month = self._one(
@@ -1421,8 +1984,9 @@ class Database:
     def reports(self, start_iso, end_iso):
         start_iso, end_iso = parse_date(start_iso), parse_date(end_iso)
         revenue = self._one(
-            "SELECT COALESCE(SUM(amount_cents),0) AS total, COUNT(*) AS n FROM receivables"
-            " WHERE status='pago' AND paid_at BETWEEN ? AND ?",
+            "SELECT COALESCE(SUM(amount_cents),0) AS total, COUNT(*) AS n"
+            " FROM payments"
+            " WHERE reversed_at IS NULL AND paid_at BETWEEN ? AND ?",
             (start_iso, end_iso),
         )
         top_services = self._rows(
@@ -1497,6 +2061,7 @@ class Database:
 
     # ---------- backup / restauração / demonstração ----------
     def backup_to(self, destination: str):
+        self._require_admin_actor("gerar backup")
         if self.path == ":memory:":
             raise ValidationError("Banco em memória não pode gerar backup em arquivo.")
         folder = os.path.dirname(os.path.abspath(destination))
@@ -1562,10 +2127,15 @@ class Database:
                     f"PRAGMA table_info({table})").fetchall()
                 found = {row[1]: row for row in info}
                 for column, declared in columns.items():
+                    if column not in found and column in ("active",):
+                        continue
                     if column not in found:
                         raise cls._invalid_backup(
                             f"falta a coluna '{column}' da tabela '{table}'")
                     actual = str(found[column][2] or "").upper()
+                    # Estoque legado era INTEGER; o atual e REAL (A2).
+                    if declared == "REAL" and actual in ("REAL", "INTEGER"):
+                        continue
                     if declared not in actual:
                         raise cls._invalid_backup(
                             f"a coluna '{column}' da tabela '{table}' tem"
@@ -1658,6 +2228,7 @@ class Database:
         automaticamente a cópia de segurança. Devolve o caminho da
         cópia de segurança criada.
         """
+        self._require_admin_actor("restaurar backup")
         if self.path == ":memory:":
             raise ValidationError(
                 "Banco em memória não pode ser restaurado de arquivo.")
@@ -1767,6 +2338,7 @@ class Database:
         depois que ela termina (confirmada ou revertida) — o defeito
         da auditoria era a sessão seguir com FK desligadas.
         """
+        self._require_admin_actor("começar do zero")
         if self._tx_depth > 0:
             # Chamado dentro de outra operação: a ordem de exclusão já
             # respeita as FK; quem confirma/reverte é a operação de fora.
@@ -1790,9 +2362,10 @@ class Database:
         nos usuários/senhas de acesso (decisão v0.6.0: zerar é da base
         da oficina, não de quem pode entrar no sistema).
         """
-        tables = ["receivables", "os_items", "service_orders", "quote_items",
-                  "quotes", "appointments", "vehicles", "clients", "parts",
-                  "services"]
+        tables = ["payments", "receivables", "os_items",
+                  "service_orders", "quote_items", "quotes",
+                  "appointments", "vehicles", "clients",
+                  "stock_movements", "parts", "services"]
         for table in tables:
             self.conn.execute(f"DELETE FROM {table}")
         self.conn.execute(

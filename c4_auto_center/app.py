@@ -15,7 +15,8 @@ from datetime import date, timedelta
 from tkinter import filedialog, messagebox, ttk
 
 from . import __version__
-from .database import OS_COLUMNS, OS_STATUS_LABELS, QUOTE_STATUS_LABELS
+from .database import (OS_COLUMNS, OS_STATUS_LABELS,
+                       QUOTE_STATUS_LABELS, format_qty)
 from .exporter import (
     export_quote_pdf,
     export_service_order_pdf,
@@ -33,6 +34,7 @@ from .utils import (
     parse_int,
     parse_money,
     parse_qty,
+    parse_stock,
 )
 
 WEEKDAYS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -721,6 +723,7 @@ class App:
 
     def _enter_system(self, user):
         self.current_user = user
+        self.db.set_actor(user.get("id") if user else None)
         self._clear_root()
         self._build_main()
         if (self.license is not None and self.license.first_run
@@ -731,6 +734,7 @@ class App:
     def logout(self):
         """Sair/trocar usuário: volta ao login sem fechar o programa."""
         self.current_user = None
+        self.db.set_actor(None)
         self._clear_root()
         self._build_login_screen()
 
@@ -1618,7 +1622,7 @@ class App:
                   None if data["open_orders"] else "Nenhuma OS aberta no momento.")
         self.dash_orders_count.config(text=f"{len(data['open_orders'])} OS aberta(s)")
         if data["low_stock"]:
-            names = ", ".join(f"{p['name']} ({p['stock']} un.)"
+            names = ", ".join(f"{p['name']} ({format_qty(p['stock'])} un.)"
                               for p in data["low_stock"])
             self.dash_stock_text.config(text=f"Estoque baixo: {names}")
             if not self.dash_stock.winfo_ismapped():
@@ -2387,7 +2391,8 @@ class App:
                 messagebox.showinfo("OS", "Nenhuma peça cadastrada.", parent=dialog)
                 return
             mapping = {f"{p['name']} — {format_brl(p['sale_cents'])}"
-                       f" (estoque {p['stock']})": p for p in parts}
+                       f" (estoque {format_qty(p['stock'])})": p
+                       for p in parts}
 
             def submit(data):
                 part = mapping.get(data["part"])
@@ -3134,7 +3139,7 @@ class App:
             add_row(self.parts_tree, str(part["id"]), (
                 part["name"], part["code"] or "—",
                 format_brl(part["cost_cents"]), format_brl(part["sale_cents"]),
-                part["stock"], part["min_stock"]),
+                format_qty(part["stock"]), format_qty(part["min_stock"])),
                 status="estoque_baixo" if low else None)
         set_empty(self.parts_tree,
                   None if parts else "Nenhuma peça encontrada. Clique em "
@@ -3153,10 +3158,10 @@ class App:
                 parse_money(data["cost"], "Custo (R$)", field_key="cost"),
                 parse_money(data["sale"], "Preço de venda (R$)",
                             field_key="sale"),
-                parse_int(data["stock"], "Estoque atual", minimum=0,
-                          field_key="stock"),
-                parse_int(data["min_stock"], "Estoque mínimo", minimum=0,
-                          field_key="min_stock")))
+                parse_stock(data["stock"], "Estoque atual",
+                            field_key="stock"),
+                parse_stock(data["min_stock"], "Estoque mínimo",
+                            field_key="min_stock")))
 
         return self.ask(title, [
             ("name", "Nome da peça", "text", None),
@@ -3168,8 +3173,8 @@ class App:
         ], {"name": initial.get("name", ""), "code": initial.get("code", ""),
             "cost": money_entry(initial.get("cost_cents", 0)),
             "sale": money_entry(initial.get("sale_cents", 0)),
-            "stock": str(initial.get("stock", 0)),
-            "min_stock": str(initial.get("min_stock", 0))},
+            "stock": format_qty(initial.get("stock", 0)),
+            "min_stock": format_qty(initial.get("min_stock", 0))},
             on_submit=submit)
 
     def new_part(self):
@@ -3237,6 +3242,9 @@ class App:
         actions.pack(fill="x", pady=(12, 0))
         ttk.Button(actions, text="Registrar pagamento", style="Primary.TButton",
                    command=self.register_payment).pack(side="left")
+        ttk.Button(actions, text="Estornar último pagamento",
+                   style="Secondary.TButton",
+                   command=self.reverse_payment).pack(side="left", padx=8)
 
     def refresh_finance(self):
         summary = self.db.financial_summary()
@@ -3265,11 +3273,14 @@ class App:
                 status, status_text = "pago", "Pago"
             elif rec["due_date"] and rec["due_date"] < today_iso:
                 status, status_text = "vencido", "Vencido"
+            elif rec["status"] == "parcial":
+                status, status_text = "aberto", "Parcial"
             else:
                 status, status_text = "aberto", "Em aberto"
             add_row(self.receivables_tree, str(rec["id"]), (
                 f"#{rec['id']}", rec["description"],
-                format_brl(rec["amount_cents"]),
+                format_brl(rec.get("balance_cents",
+                                    rec["amount_cents"])),
                 format_date_br(rec["due_date"]), status_text,
                 format_date_br(rec["paid_at"]) or "—",
                 rec["payment_method"] or "—"), status=status)
@@ -3284,19 +3295,51 @@ class App:
                                 parent=self.root)
             return
 
+        rec = next((r for r in self.db.list_receivables()
+                    if r["id"] == receivable_id), None)
+        balance = rec["balance_cents"] if rec else 0
+
         def submit(data):
-            self.db.register_payment(receivable_id, data["method"],
-                                     data["date"])
+            self.db.register_payment(
+                receivable_id, data["method"], data["date"],
+                amount_cents=parse_money(
+                    data["amount"], "Valor do pagamento (R$)",
+                    field_key="amount"))
             self.refresh_all()
 
         self.ask("Registrar pagamento", [
+            ("amount", "Valor do pagamento (R$)", "text", None),
             ("method", "Forma de pagamento", "combo",
              ["Pix", "Cartão de crédito", "Cartão de débito", "Dinheiro",
               "Boleto"]),
             ("date", "Data do pagamento (dd/mm/aaaa)", "text", None),
-        ], {"method": "Pix",
+        ], {"amount": money_entry(balance), "method": "Pix",
             "date": format_date_br(date.today().isoformat())},
             on_submit=submit)
+
+    def reverse_payment(self):
+        receivable_id = selected_id(self.receivables_tree)
+        if not receivable_id:
+            messagebox.showinfo("Financeiro", "Selecione uma conta a receber.",
+                                parent=self.root)
+            return
+        payments = [p for p in self.db.list_payments(receivable_id)
+                    if not p["reversed_at"]]
+        if not payments:
+            messagebox.showinfo(
+                "Financeiro", "Esta conta não tem pagamento para estornar.",
+                parent=self.root)
+            return
+        last = payments[-1]
+        if messagebox.askyesno(
+                "Estornar pagamento",
+                f"Estornar o pagamento de {format_brl(last['amount_cents'])}"
+                f" de {format_date_br(last['paid_at'])}? O lançamento fica"
+                " registrado como estornado e o saldo volta a ficar"
+                " em aberto.", parent=self.root):
+            self.guard(lambda: (
+                self.db.reverse_payment(last["id"]),
+                self.refresh_all()))
 
     def _build_reports(self):
         frame = self.tabs["relatorios"]
@@ -4035,6 +4078,14 @@ class App:
 
     def apply_update_dialog(self):
         """Aplica pacote .c4update assinado, sem desinstalar."""
+        if self.demo or not self.is_admin:
+            messagebox.showwarning(
+                "Atualização",
+                "Somente um administrador pode aplicar atualização"
+                + ("; na demonstração ela fica desativada."
+                   if self.demo else "."),
+                parent=self.root)
+            return
         path = filedialog.askopenfilename(
             parent=self.root, title="Selecione o arquivo de atualização",
             filetypes=[("Atualização do C4 Auto Center", "*.c4update"),
@@ -4093,6 +4144,14 @@ class App:
                                     parent=parent)))
 
     def restore_backup(self):
+        if self.demo or not self.is_admin:
+            messagebox.showwarning(
+                "Restaurar backup",
+                "Somente um administrador pode restaurar backup"
+                + ("; na demonstração a restauração fica desativada "
+                   "para não expor dados reais." if self.demo else "."),
+                parent=self.root)
+            return
         path = filedialog.askopenfilename(
             parent=self.root, filetypes=[("Banco SQLite", "*.db"), ("Todos", "*.*")])
         if not path:
