@@ -404,6 +404,11 @@ class Database:
         self._actor_id = None
         self._session_token_hash = None
         self._audit_anchor_dirty = False
+        # Fase 3R2: âncora que deveria existir e sumiu, ou gravação
+        # que falhou — nunca tratados como sucesso silencioso.
+        self._audit_anchor_missing = False
+        self._audit_anchor_error = None
+        self._audit_anchor_expected = False
         self._tx_depth = 0
         self._tx_counter = 0
         self.path = path or default_db_path()
@@ -476,6 +481,12 @@ class Database:
             self._tx_depth = 0
 
     def _init_schema(self):
+        # Tabelas existentes ANTES do SCHEMA: banco da Fase 3R já tem
+        # `sessions` (e deveria ter âncora); banco legado anterior à
+        # âncora, não. É o que diferencia migração de âncora apagada.
+        existing_tables = {row[0] for row in self.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        self._audit_anchor_expected = "sessions" in existing_tables
         self.conn.executescript(SCHEMA)
         self._migrate()
         # Catálogo intencionalmente vazio (Começar do zero marcando
@@ -500,11 +511,58 @@ class Database:
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value)
             )
         self._commit()
-        # Banco antigo sem âncora: ancora a ponta atual somente se a
-        # cadeia conferir (migração sem perder registros).
-        if self._audit_anchor_path and self._read_audit_anchor() is None:
-            if self.verify_audit_log()["chain_ok"]:
-                self._write_audit_anchor(force=True)
+        self._init_audit_anchor()
+
+    def _audit_anchor_marker(self) -> bool:
+        row = self._one(
+            "SELECT value FROM settings"
+            " WHERE key='audit_anchor_initialized'")
+        return bool(row and row["value"] == "1")
+
+    def _set_audit_anchor_marker(self):
+        # Chamado sempre fora de transação composta (após commit ou
+        # na inicialização): confirma na hora para não deixar escrita
+        # aberta travando backup/restauração.
+        self.conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value)"
+            " VALUES ('audit_anchor_initialized', '1')")
+        self.conn.commit()
+
+    def _init_audit_anchor(self):
+        """Migração da âncora sem encobrir adulteração (Fase 3R2).
+
+        - Âncora presente: adota o marcador (banco 3R) sem tocá-la.
+        - Âncora ilegível: registra falha, não sobrescreve.
+        - Âncora ausente com marcador ou banco 3R: foi apagada —
+          divergência registrada, NUNCA recriada automaticamente.
+        - Âncora ausente em banco novo/legado: migração legítima,
+          ancora a ponta atual se a cadeia conferir.
+        """
+        if not self._audit_anchor_path:
+            return
+        state, _anchor = self._audit_anchor_state()
+        if state == "confere_arquivo":
+            if not self._audit_anchor_marker():
+                self._set_audit_anchor_marker()
+            return
+        if state == "invalida":
+            self._audit_anchor_error = (
+                "O arquivo da âncora da trilha de auditoria existe, "
+                "mas está ilegível. Ele não foi sobrescrito; um "
+                "administrador deve investigar e recuperar a âncora.")
+            return
+        # ausente
+        if self._audit_anchor_marker() or self._audit_anchor_expected:
+            self._audit_anchor_missing = True
+            return
+        if self.verify_audit_log()["chain_ok"]:
+            # Migração legítima: falha de gravação aqui é erro claro,
+            # não sucesso silencioso.
+            self._write_audit_anchor(force=True, raise_on_error=True)
+        else:
+            self._audit_anchor_error = (
+                "A cadeia da trilha de auditoria não confere e a "
+                "âncora não foi criada sobre registros divergentes.")
 
     def _migrate(self):
         """Migrações aditivas e idempotentes (Fase 2), sem apagar dados.
@@ -826,10 +884,39 @@ class Database:
         return {"entries": int(row[0]), "last_id": int(row[1]),
                 "head_hash": last[0] if last else ""}
 
-    def _write_audit_anchor(self, force=False):
+    def _write_audit_anchor(self, force=False, raise_on_error=False):
+        """Grava a âncora; falha nunca é sucesso silencioso (3R2).
+
+        Com raise_on_error (migração, restauração, recuperação) a
+        falha sobe como erro claro. Após commit comum ela fica
+        registrada em ``_audit_anchor_error`` com a pendência mantida
+        para nova tentativa no próximo commit, e verify_audit_log()
+        reporta ``erro_gravacao`` com ok=False enquanto persistir.
+        """
         path = self._audit_anchor_path
         if not path or not (force or self._audit_anchor_dirty):
-            return
+            return True
+        if self._audit_anchor_missing and not force:
+            # Âncora apagada não é recriada por commit comum: isso
+            # encobriria a divergência. Só recuperação administrativa
+            # registrada (force) a regrava.
+            return False
+        if not force:
+            # Âncora apagada ou ilegível durante o uso também não é
+            # recriada/sobrescrita pelo próximo commit comum.
+            state, _anchor = self._audit_anchor_state()
+            if state == "ausente" and (
+                    self._audit_anchor_marker()
+                    or self._audit_anchor_expected):
+                self._audit_anchor_missing = True
+                return False
+            if state == "invalida":
+                self._audit_anchor_error = (
+                    "O arquivo da âncora da trilha de auditoria "
+                    "existe, mas está ilegível. Ele não foi "
+                    "sobrescrito; um administrador deve investigar "
+                    "e recuperar a âncora.")
+                return False
         try:
             head = self._audit_head()
             head["updated_at"] = self._fmt_dt(self._now_fn())
@@ -839,20 +926,71 @@ class Database:
             # shutil.move (rename na mesma pasta): não usa os.replace,
             # reservado à troca atômica do banco na restauração.
             shutil.move(tmp_path, path)
-            self._audit_anchor_dirty = False
-        except Exception:
-            pass
+        except Exception as exc:
+            self._audit_anchor_error = (
+                "Não foi possível gravar a âncora da trilha de "
+                "auditoria ao lado do banco. Os registros foram "
+                "preservados, mas a verificação da trilha fica em "
+                "falha até a gravação dar certo (verifique espaço "
+                "em disco e permissões da pasta).")
+            if raise_on_error:
+                raise ValidationError(self._audit_anchor_error) from exc
+            return False
+        self._audit_anchor_dirty = False
+        self._audit_anchor_missing = False
+        self._audit_anchor_error = None
+        self._set_audit_anchor_marker()
+        return True
 
-    def _read_audit_anchor(self):
+    def _audit_anchor_state(self):
+        """(estado, âncora): confere_arquivo | ausente | invalida |
+        sem_ancora (banco em memória, âncora não se aplica)."""
         path = self._audit_anchor_path
         if not path:
-            return None
+            return "sem_ancora", None
+        if not os.path.exists(path):
+            return "ausente", None
         try:
             with open(path, encoding="utf-8") as handle:
                 anchor = json.load(handle)
-            return anchor if isinstance(anchor, dict) else None
         except Exception:
-            return None
+            return "invalida", None
+        if not isinstance(anchor, dict):
+            return "invalida", None
+        return "confere_arquivo", anchor
+
+    def _read_audit_anchor(self):
+        return self._audit_anchor_state()[1]
+
+    def recover_audit_anchor(self, reason: str) -> dict:
+        """Recuperação legítima da âncora, rastreável (Fase 3R2).
+
+        Somente administrador autenticado, com motivo obrigatório e
+        cadeia interna íntegra. Registra a recuperação na própria
+        trilha antes de regravar a âncora, sem apagar registro algum.
+        Se a cadeia estiver quebrada, recusa: investigar/restaurar
+        backup em vez de ancorar registros divergentes.
+        """
+        self._require_admin_actor("recuperar a âncora de auditoria")
+        reason = str(reason or "").strip()
+        if not reason:
+            raise ValidationError(
+                "Informe o motivo da recuperação da âncora da "
+                "trilha de auditoria (ex.: arquivo apagado por "
+                "engano na limpeza da pasta).")
+        result = self.verify_audit_log()
+        if not result["chain_ok"]:
+            raise ValidationError(
+                "A cadeia da trilha de auditoria não confere; a "
+                "âncora não será regravada sobre registros "
+                "divergentes. Investigue ou restaure um backup.")
+        self._audit("recuperar_ancora_auditoria", "audit_log", None,
+                    f"âncora recuperada pelo administrador: {reason}")
+        self._commit()
+        # Se a gravação falhar, o registro da tentativa permanece na
+        # trilha e o erro sobe claro; nada é dado como recuperado.
+        self._write_audit_anchor(force=True, raise_on_error=True)
+        return self.verify_audit_log()
 
     @staticmethod
     def _anchor_matches_prefix(anchor, rows) -> bool:
@@ -876,6 +1014,9 @@ class Database:
         - Alteração acidental/pontual: quebra a cadeia (chain_ok).
         - Reconstrução deliberada só no banco: cadeia fecha, mas a
           ponta diverge da âncora externa (anchor_status='diverge').
+        - Âncora apagada, ilegível ou com gravação pendente:
+          'ausente'/'invalida'/'erro_gravacao', sempre ok=False
+          (Fase 3R2). 'sem_ancora' só vale para banco em memória.
         - Quem escreve no banco e na âncora pode reconstruir os dois;
           isso é limitação documentada, não garantia.
         """
@@ -893,11 +1034,19 @@ class Database:
                 break
             prev_hash = row["entry_hash"]
         chain_ok = broken_id is None
-        anchor = self._read_audit_anchor()
-        if self._audit_anchor_path is None:
+        state, anchor = self._audit_anchor_state()
+        if state == "sem_ancora":
+            # Só banco em memória: âncora não se aplica.
             anchor_status = "sem_ancora"
-        elif anchor is None:
-            anchor_status = "sem_ancora"
+        elif self._audit_anchor_error:
+            anchor_status = "erro_gravacao"
+        elif state == "invalida":
+            anchor_status = "invalida"
+        elif state == "ausente":
+            # Depois da inicialização a âncora sempre deveria existir
+            # (migração legítima a cria): ausente é divergência, nunca
+            # ok. Não é recriada aqui para não encobrir adulteração.
+            anchor_status = "ausente"
         elif self._anchor_matches_prefix(anchor, rows):
             # Âncora é checkpoint: registros legítimos posteriores
             # encadeiam a partir dela; reconstruir/truncar o trecho
@@ -905,9 +1054,11 @@ class Database:
             anchor_status = "confere"
         else:
             anchor_status = "diverge"
-        return {"ok": chain_ok and anchor_status != "diverge",
+        return {"ok": chain_ok and anchor_status in (
+                    "confere", "sem_ancora"),
                 "chain_ok": chain_ok,
                 "anchor_status": anchor_status,
+                "anchor_error": self._audit_anchor_error or "",
                 "entries": len(rows), "broken_id": broken_id}
 
     def validate_session(self, user_id, session_version=None):

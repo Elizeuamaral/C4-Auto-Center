@@ -1090,6 +1090,16 @@ class App:
         if self.license is None:
             return
         status = self.license.status()
+        if status.get("persist_error"):
+            # Falha de proteção/gravação da licença (Fase 3R2): avisa
+            # sem esconder; a licença anterior continua preservada.
+            label(self.license_box,
+                  "⚠ Não foi possível gravar o estado da licença com "
+                  "proteção. A licença anterior foi preservada; feche "
+                  "e abra o sistema de novo e, se continuar, fale com "
+                  "o vendedor.", size=8, bold=True, fg="#F5B27D",
+                  bg=SIDEBAR_BG, wraplength=186).pack(
+                      anchor="w", pady=(0, 6))
         if status["state"] == "ativado":
             label(self.license_box,
                   f"✓ Ativado para {status['workshop']}", size=9, bold=True,

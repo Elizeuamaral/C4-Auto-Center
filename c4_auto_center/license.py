@@ -474,6 +474,15 @@ def _default_state_protector():
     return _DpapiProtector() if os.name == "nt" else None
 
 
+class LicenseProtectionError(ValidationError):
+    """Falha ao gravar o estado da licença com a proteção exigida.
+
+    Levantada em vez de gravar o estado desprotegido: quando há
+    protetor habilitado (DPAPI no Windows) e ele falha, nenhum
+    espelho é sobrescrito e o estado anterior permanece íntegro.
+    """
+
+
 class _WindowsRegistryStore:
     """Espelho no registro do Windows (HKCU), quando disponível."""
 
@@ -535,6 +544,10 @@ class LicenseManager:
                                 if state_protector == "auto"
                                 else state_protector)
         self.state_unreadable = False
+        # Erro da última tentativa de gravar o estado (proteção ou
+        # disco); None quando a última gravação deu certo. Exposto em
+        # status() para a tela avisar sem derrubar o sistema.
+        self.persist_error = None
         self._preserve_mirrors = False
         self.first_run = False
         self.tampered = False
@@ -551,8 +564,26 @@ class LicenseManager:
         self.state = sealed
         text = json.dumps(sealed, ensure_ascii=False)
         if self.state_protector is None:
+            # Fora do Windows não há DPAPI: texto com checksum é o
+            # formato definido para esse ambiente, não um rebaixamento.
             return text
-        protected = self.state_protector.protect(text.encode("utf-8"))
+        try:
+            protected = self.state_protector.protect(text.encode("utf-8"))
+        except Exception as exc:
+            # Proteção habilitada e falhou: nunca devolver o estado em
+            # texto simples para ser gravado (Fase 3R2).
+            raise LicenseProtectionError(
+                "Não foi possível proteger o estado da licença neste "
+                "computador (falha da proteção do Windows). Nada foi "
+                "gravado e a licença anterior foi preservada. Feche e "
+                "abra o sistema de novo; se continuar, fale com o "
+                "vendedor antes de ativar ou transferir a licença."
+            ) from exc
+        if not protected:
+            raise LicenseProtectionError(
+                "A proteção do estado da licença devolveu um resultado "
+                "vazio neste computador. Nada foi gravado e a licença "
+                "anterior foi preservada.")
         return json.dumps({
             "v": 3, "protected": "dpapi",
             "data": base64.b64encode(protected).decode("ascii"),
@@ -610,36 +641,62 @@ class LicenseManager:
         return candidates
 
     def _persist(self):
-        try:
-            text = self._encode_state_text()
-        except Exception:
-            # Sem proteção disponível no ato, grava com checksum em
-            # vez de perder o estado; a próxima abertura tenta de novo.
-            self.state = _seal(self.state)
-            text = json.dumps(self.state, ensure_ascii=False)
+        """Grava o estado nos espelhos, tudo protegido ou nada novo.
+
+        A codificação (com proteção, quando habilitada) acontece antes
+        de tocar em qualquer espelho: se ela falhar, arquivo, registro
+        e banco mantêm o estado anterior válido e o erro sobe claro.
+        Falha ao gravar o arquivo também sobe e não atualiza os demais
+        espelhos. Sucesso limpa ``persist_error``.
+        """
+        text = self._encode_state_text()
+        tmp_path = self.file_path + ".tmp"
         try:
             os.makedirs(self.state_dir, exist_ok=True)
-            tmp_path = self.file_path + ".tmp"
             with open(tmp_path, "w", encoding="utf-8") as handle:
                 handle.write(text)
             os.replace(tmp_path, self.file_path)
-        except OSError:
-            pass
+        except OSError as exc:
+            try:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise LicenseProtectionError(
+                "Não foi possível gravar o estado da licença na pasta "
+                "de dados. Nada foi alterado e a licença anterior foi "
+                "preservada. Verifique espaço em disco e permissões "
+                "da pasta e tente de novo.") from exc
         if self.registry is not None:
             try:
                 self.registry.write(text)
             except Exception:
+                # Espelho secundário: arquivo (e banco, abaixo) já têm
+                # o estado protegido; o registro se realinha depois.
                 pass
         self.sync_db_mirror()
+        self.persist_error = None
 
     def sync_db_mirror(self):
-        """Regrava o espelho no banco (ex.: depois de restaurar backup)."""
-        if self.db is not None:
-            try:
-                self.db.save_settings(
-                    {DB_MIRROR_KEY: self._encode_state_text()})
-            except Exception:
-                pass
+        """Regrava o espelho no banco (ex.: depois de restaurar backup).
+
+        Falha de proteção ou de gravação sobe como erro claro: o
+        espelho antigo no banco não é substituído por texto simples
+        nem a falha é engolida em silêncio.
+        """
+        if self.db is None:
+            return
+        text = self._encode_state_text()
+        try:
+            self.db.save_settings({DB_MIRROR_KEY: text})
+        except LicenseProtectionError:
+            raise
+        except Exception as exc:
+            raise LicenseProtectionError(
+                "Não foi possível atualizar o espelho da licença no "
+                "banco de dados. A licença anterior foi preservada; "
+                "tente de novo e, se continuar, fale com o vendedor."
+            ) from exc
 
     # ----- carga e fusão dos espelhos -----
     def _activation_verified(self, state) -> bool:
@@ -762,14 +819,28 @@ class LicenseManager:
             self.device_mismatch = True
         return base
 
-    def _touch(self):
+    def _touch(self, raise_on_error=False):
+        """Atualiza last_seen e regrava os espelhos.
+
+        Na abertura (raise_on_error=False) uma falha de proteção/disco
+        não derruba o sistema nem perde a licença: fica registrada em
+        ``persist_error`` e a próxima gravação bem-sucedida limpa.
+        Em ação explícita (ativar/transferir) o erro sobe para a tela.
+        """
         if self.device_mismatch or self._preserve_mirrors:
-            return
+            return True
         now = self.now_fn()
         last_seen = self._parse_dt(self.state.get("last_seen"))
         if last_seen is None or now > last_seen:
             self.state["last_seen"] = now.isoformat(timespec="seconds")
-        self._persist()
+        try:
+            self._persist()
+        except LicenseProtectionError as exc:
+            self.persist_error = str(exc)
+            if raise_on_error:
+                raise
+            return False
+        return True
 
     @staticmethod
     def _parse_dt(text):
@@ -804,6 +875,7 @@ class LicenseManager:
             "first_run": self.first_run,
             "device_mismatch": self.device_mismatch,
             "device_migrated": self.device_migrated,
+            "persist_error": self.persist_error or "",
         }
         if self.device_mismatch:
             result["state"] = "dispositivo"
@@ -840,12 +912,23 @@ class LicenseManager:
                 "neste, faça a transferência: gere o novo código desta "
                 "instalação e peça um novo código de ativação ao vendedor.")
         workshop = verify_activation_code(code, self.install_code)
+        previous_state = dict(self.state)
+        previous_tampered = self.tampered
+        previous_preserve = self._preserve_mirrors
         self._preserve_mirrors = False
         self.state["activated_workshop"] = workshop
         self.state["activated_at"] = self.now_fn().isoformat(timespec="seconds")
         self.state["activation_code"] = "".join(str(code).upper().split())
         self.tampered = False
-        self._touch()
+        try:
+            self._touch(raise_on_error=True)
+        except LicenseProtectionError:
+            # Ativação não gravada protegida não vale como concluída:
+            # desfaz a mutação e avisa; os espelhos seguem anteriores.
+            self.state = previous_state
+            self.tampered = previous_tampered
+            self._preserve_mirrors = previous_preserve
+            raise
         return workshop
 
 
@@ -860,6 +943,9 @@ class LicenseManager:
         """
         now = self.now_fn()
         previous = self.state.get("install_code") or ""
+        previous_state = dict(self.state)
+        previous_flags = (self.device_mismatch, self.tampered,
+                          self._preserve_mirrors)
         self.state = {
             "v": 3,
             "install_code": new_install_code(),
@@ -877,5 +963,11 @@ class LicenseManager:
         self.device_mismatch = False
         self.tampered = False
         self._preserve_mirrors = False
-        self._touch()
+        try:
+            self._touch(raise_on_error=True)
+        except LicenseProtectionError:
+            self.state = previous_state
+            (self.device_mismatch, self.tampered,
+             self._preserve_mirrors) = previous_flags
+            raise
         return self.install_code
