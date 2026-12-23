@@ -60,12 +60,12 @@ class UsersTest(unittest.TestCase):
     def test_crud_complete_and_username_unique_case_insensitive(self):
         carlos = self.db.create_user(
             self.admin["id"], "Carlos Silva", "carlos.silva",
-            "senha123", "senha123", role="usuario")
+            "oficina-2026", "oficina-2026", role="usuario")
         self.assertEqual(carlos["role_label"], "Usuário")
         with self.assertRaises(ValidationError) as ctx:
             self.db.create_user(
                 self.admin["id"], "Outro Carlos", "CARLOS.SILVA",
-                "senha123", "senha123")
+                "oficina-2026", "oficina-2026")
         self.assertEqual(ctx.exception.field, "username")
         updated = self.db.update_user(
             self.admin["id"], carlos["id"], "Carlos S.", "carlos",
@@ -75,7 +75,7 @@ class UsersTest(unittest.TestCase):
         self.db.reset_user_password(
             self.admin["id"], carlos["id"], "nova-senha", "nova-senha")
         with self.assertRaises(ValidationError):
-            self.db.authenticate("carlos", "senha123")
+            self.db.authenticate("carlos", "oficina-2026")
         self.assertEqual(
             self.db.authenticate("carlos", "nova-senha")["id"], carlos["id"])
         self.db.set_user_active(self.admin["id"], carlos["id"], False)
@@ -93,7 +93,7 @@ class UsersTest(unittest.TestCase):
             (("Nome", "com espaço", "123456", "123456", "usuario"), "username"),
             (("Nome", "ab", "123456", "123456", "usuario"), "username"),
             (("Nome", "valido", "12345", "12345", "usuario"), "password"),
-            (("Nome", "valido", "123456", "654321", "usuario"),
+            (("Nome", "valido", "oficina-2026", "oficina-2027", "usuario"),
              "password_confirm"),
             (("Nome", "valido", "123456", "123456", "chefe"), "role"),
         ]
@@ -105,7 +105,7 @@ class UsersTest(unittest.TestCase):
 
     def test_only_admin_manages_users(self):
         comum = self.db.create_user(
-            self.admin["id"], "Maria", "maria", "senha123", "senha123")
+            self.admin["id"], "Maria", "maria", "oficina-2026", "oficina-2026")
         for action in (
                 lambda: self.db.create_user(
                     comum["id"], "X", "xuser", "123456", "123456"),
@@ -132,7 +132,7 @@ class UsersTest(unittest.TestCase):
                 "usuario")
         segundo = self.db.create_user(
             self.admin["id"], "Segunda Admin", "segunda",
-            "senha123", "senha123", role="admin")
+            "oficina-2026", "oficina-2026", role="admin")
         # Com dois admins, rebaixar o outro é permitido...
         self.db.update_user(
             self.admin["id"], segundo["id"], "Segunda", "segunda", "usuario")
@@ -169,7 +169,7 @@ class UsersTest(unittest.TestCase):
                 [c["name"] for c in migrated.list_clients()],
                 ["Cliente Antigo"])
             admin = migrated.create_first_admin(
-                "Dono", "dono", "senha123", "senha123")
+                "Dono", "dono", "oficina-2026", "oficina-2026")
             self.assertEqual(admin["role"], "admin")
             self.assertEqual(len(migrated.list_clients()), 1)
         finally:

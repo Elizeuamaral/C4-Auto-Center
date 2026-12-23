@@ -54,9 +54,32 @@ APP_FILES = ["main.py", "README.md", "LEIA-ME-TESTE.txt",
              "1 - TESTAR com dados de exemplo.bat",
              "2 - ABRIR C4 Auto Center.bat"]
 APP_DIRS = ["c4_auto_center", "assets"]
-# Nunca podem ir no instalador do cliente.
-FORBIDDEN = ("chave-privada", "gerador", "licenca.json",
-             "registro-ativacoes")
+# Nunca podem ir no instalador do cliente (A7): nem pelo nome, nem
+# disfarçados pelo conteúdo dentro de uma pasta permitida.
+FORBIDDEN = ("chave-privada", "chave_privada", "private-key",
+             "private_key", "gerador", "licenca.json",
+             "registro-ativacoes", ".env")
+FORBIDDEN_CONTENT_MARKERS = (
+    b"-----" b"BEGIN", b"PRIVATE" b" KEY-----",
+    b"def generate_" b"activation_code", b"def load_" b"seed",
+)
+
+
+def assert_customer_safe_tree(root: Path) -> None:
+    """Recusa staging com gerador/chave/licença, por nome ou conteúdo."""
+    for path in Path(root).rglob("*"):
+        if not path.is_file():
+            continue
+        lowered = path.name.lower()
+        if any(bad in lowered for bad in FORBIDDEN):
+            raise SystemExit(f"Arquivo proibido no staging: {path}")
+        if path.suffix.lower() in (".py", ".md", ".txt", ".bat",
+                                   ".json", ".ini", ".cfg"):
+            content = path.read_bytes()
+            if any(marker in content
+                   for marker in FORBIDDEN_CONTENT_MARKERS):
+                raise SystemExit(
+                    f"Conteúdo proibido no staging: {path}")
 
 
 def download(url: str, sha256: str) -> Path:
@@ -130,10 +153,9 @@ def build_staging(staging: Path) -> None:
         shutil.copytree(
             ROOT / name, staging / name,
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    assert_customer_safe_tree(staging)
     build_runtime(staging / "runtime")
-    for path in staging.rglob("*"):
-        if any(bad in path.name.lower() for bad in FORBIDDEN):
-            raise SystemExit(f"Arquivo proibido no staging: {path}")
+    assert_customer_safe_tree(staging)
 
 
 def main() -> int:

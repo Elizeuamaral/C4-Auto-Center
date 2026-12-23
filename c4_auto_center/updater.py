@@ -43,6 +43,16 @@ ALLOWED_FILES = {
 }
 ALLOWED_PREFIXES = ("c4_auto_center/", "assets/")
 ALLOWED_SUFFIXES = (".py", ".md", ".txt", ".bat", ".ico", ".png")
+# Ferramenta do vendedor e segredos nunca entram em pacote do cliente,
+# mesmo disfarçados dentro de uma pasta permitida (A7).
+FORBIDDEN_PATH_PARTS = (
+    "chave-privada", "chave_privada", "private-key", "private_key",
+    "gerador", "licenca.json", "registro-ativacoes", ".env",
+)
+FORBIDDEN_CONTENT_MARKERS = (
+    b"-----" b"BEGIN", b"PRIVATE" b" KEY-----",
+    b"def generate_" b"activation_code", b"def load_" b"seed",
+)
 
 
 def parse_version(text) -> tuple:
@@ -60,6 +70,9 @@ def parse_version(text) -> tuple:
 
 def _path_allowed(path: str) -> bool:
     if not path or path.startswith(("/", "\\")) or ".." in path.split("/"):
+        return False
+    lowered = path.casefold()
+    if any(part in lowered for part in FORBIDDEN_PATH_PARTS):
         return False
     if path in ALLOWED_FILES:
         return True
@@ -130,7 +143,13 @@ def inspect_package(package_path, current_version=__version__) -> dict:
                 raise ValidationError(
                     f"Pacote incompleto: falta o arquivo '{path}'. "
                     "Peça um novo arquivo ao vendedor.")
-            actual = hashlib.sha256(archive.read(entry)).hexdigest()
+            payload = archive.read(entry)
+            if any(marker in payload
+                   for marker in FORBIDDEN_CONTENT_MARKERS):
+                raise ValidationError(
+                    f"Pacote recusado: contém material proibido "
+                    f"('{path}'). Nada foi alterado.")
+            actual = hashlib.sha256(payload).hexdigest()
             if actual != digest:
                 raise ValidationError(
                     f"Arquivo '{path}' do pacote está adulterado ou "

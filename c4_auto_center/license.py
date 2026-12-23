@@ -12,8 +12,16 @@ Como funciona (100% offline):
 - O estado da licença fica fora do banco principal (arquivo próprio na
   pasta de dados + espelho no banco + registro do Windows), com selo de
   integridade, para apagar o banco não reiniciar o teste e para detectar
-  relógio voltado para trás. É uma trava contra uso casual: como todo
-  sistema offline, não é inquebrável por quem inspeciona o código.
+  relógio voltado para trás.
+- Desde a Fase 3, o estado também guarda impressões (hashes) de
+  componentes do dispositivo e só é aceito se componentes suficientes
+  continuarem iguais: copiar o arquivo para outro computador trava no
+  estado "outro dispositivo" e pede transferência (novo código de
+  instalação + novo código do vendedor), sem apagar dados. Troca comum
+  de hardware (nome, usuário, rede, um componente forte) não bloqueia.
+  É uma trava contra cópia simples e uso casual: como todo sistema
+  offline, não é inquebrável por quem inspeciona e altera o código, e
+  não há revogação nem contagem global de ativações sem servidor.
 """
 from __future__ import annotations
 
@@ -25,6 +33,8 @@ import json
 import math
 import os
 import secrets
+import socket
+import uuid
 from datetime import datetime, timedelta
 
 from .utils import ValidationError
@@ -215,6 +225,112 @@ def verify_activation_code(code: str, install_code: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Vínculo tolerante ao dispositivo (A4)
+# ---------------------------------------------------------------------------
+# Só hashes são guardados, nunca os valores brutos dos identificadores.
+# Pesos: identificador da máquina vale mais; nome/usuário/rede são
+# fracos e podem mudar sem bloquear o cliente legítimo.
+DEVICE_COMPONENT_WEIGHTS = {
+    "machine": 3,
+    "volume": 2,
+    "hostname": 1,
+    "user": 1,
+    "network": 1,
+}
+# Pontuação mínima para aceitar o dispositivo: copiar o arquivo para
+# outro computador (mesmo que o nome de usuário coincida) fica abaixo;
+# trocar um componente forte ou vários fracos continua acima.
+DEVICE_MATCH_MIN_SCORE = 3
+
+
+def _hash_device_component(name, value) -> str:
+    text = str(value or "").strip().casefold()
+    return hashlib.sha256(
+        f"C4AutoCenter-dispositivo-v1:{name}:{text}".encode("utf-8")
+    ).hexdigest()
+
+
+def _normalize_device_components(components) -> dict:
+    """Aceita valores brutos ou hashes e devolve só hashes conhecidos."""
+    normalized = {}
+    for name, value in dict(components or {}).items():
+        if name not in DEVICE_COMPONENT_WEIGHTS or not value:
+            continue
+        text = str(value).strip().casefold()
+        if len(text) == 64 and all(c in "0123456789abcdef" for c in text):
+            normalized[name] = text
+        else:
+            normalized[name] = _hash_device_component(name, text)
+    return normalized
+
+
+def collect_device_components() -> dict:
+    """Impressões dos componentes deste computador (somente hashes)."""
+    raw = {}
+    try:
+        raw["hostname"] = socket.gethostname()
+    except Exception:
+        pass
+    raw["user"] = (os.environ.get("USERNAME") or os.environ.get("USER")
+                   or os.path.basename(os.path.expanduser("~")))
+    try:
+        node = uuid.getnode()
+        # getnode pode inventar um endereço aleatório (bit multicast);
+        # nesse caso ele não identifica a máquina e fica fora.
+        if node and not (node >> 40) & 1:
+            raw["network"] = f"{node:012x}"
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\Microsoft\Cryptography") as key:
+                raw["machine"], _ = winreg.QueryValueEx(key, "MachineGuid")
+        except Exception:
+            pass
+        try:
+            import ctypes
+            serial = ctypes.c_ulong(0)
+            root = os.environ.get("SystemDrive", "C:") + "\\"
+            if ctypes.windll.kernel32.GetVolumeInformationW(
+                    root, None, 0, ctypes.byref(serial), None, None,
+                    None, 0):
+                raw["volume"] = f"{serial.value:08x}"
+        except Exception:
+            pass
+    else:
+        for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    value = handle.read().strip()
+                if value:
+                    raw["machine"] = value
+                    break
+            except OSError:
+                continue
+        try:
+            raw["volume"] = str(os.stat("/").st_dev)
+        except OSError:
+            pass
+    return _normalize_device_components(raw)
+
+
+def device_match(stored, current):
+    """(pontos, total, aceito) comparando hashes de componentes."""
+    stored = _normalize_device_components(stored)
+    current = _normalize_device_components(current)
+    total = sum(DEVICE_COMPONENT_WEIGHTS[name] for name in stored)
+    score = sum(DEVICE_COMPONENT_WEIGHTS[name]
+                for name, digest in stored.items()
+                if current.get(name) == digest)
+    accepted = bool(stored) and score >= min(
+        DEVICE_MATCH_MIN_SCORE, total)
+    return score, total, accepted
+
+
+# ---------------------------------------------------------------------------
 # Estado da licença (arquivo próprio + espelho no banco + registro Windows)
 # ---------------------------------------------------------------------------
 def _state_mac(state: dict) -> str:
@@ -268,13 +384,26 @@ class LicenseManager:
         Windows quando o sistema é Windows).
     now_fn: relógio injetável para testes.
     install_code: só para testes/migração, ao criar um estado novo.
+    device_components/device_provider: impressões do dispositivo
+        (testes injetam outro computador); padrão lê esta máquina.
     """
 
     def __init__(self, state_dir, db=None, registry="auto", now_fn=None,
-                 install_code=None):
+                 install_code=None, device_components=None,
+                 device_provider=None):
         self.state_dir = state_dir
         self.db = db
         self.now_fn = now_fn or datetime.now
+        if device_components is not None:
+            self.device_components = _normalize_device_components(
+                device_components)
+        elif device_provider is not None:
+            self.device_components = _normalize_device_components(
+                device_provider())
+        else:
+            self.device_components = collect_device_components()
+        self.device_mismatch = False
+        self.device_migrated = False
         if registry == "auto":
             registry = _WindowsRegistryStore() if os.name == "nt" else None
         self.registry = registry
@@ -358,7 +487,7 @@ class LicenseManager:
         if not candidates:
             self.first_run = True
             return {
-                "v": 1,
+                "v": 2,
                 "install_code": (normalize_install_code(install_code)
                                  if install_code else new_install_code()),
                 "trial_start": now.isoformat(timespec="seconds"),
@@ -366,6 +495,8 @@ class LicenseManager:
                 "activated_workshop": "",
                 "activated_at": "",
                 "activation_code": "",
+                "device_components": dict(self.device_components),
+                "device_bound_at": now.isoformat(timespec="seconds"),
             }
         if not valid:
             # Estado existe mas o selo não confere: edição manual detectada.
@@ -374,7 +505,7 @@ class LicenseManager:
             self.tampered = True
             _prio, _origem, state = sorted(candidates)[0]
             return {
-                "v": 1,
+                "v": 2,
                 "install_code": state.get("install_code") or new_install_code(),
                 "trial_start": state.get("trial_start") or now.isoformat(
                     timespec="seconds"),
@@ -383,12 +514,19 @@ class LicenseManager:
                 "activated_workshop": "",
                 "activated_at": "",
                 "activation_code": "",
+                "device_components": _normalize_device_components(
+                    state.get("device_components")),
+                "device_bound_at": state.get("device_bound_at") or "",
             }
         # Base: ativado verificado primeiro; depois o teste mais antigo;
         # depois a origem mais confiável (arquivo > registro > banco).
         def sort_key(item):
             prio, _origem, state = item
-            return (0 if self._activation_verified(state) else 1,
+            stored = state.get("device_components")
+            device_ok = (not stored or device_match(
+                stored, self.device_components)[2])
+            return (0 if device_ok else 1,
+                    0 if self._activation_verified(state) else 1,
                     state.get("trial_start") or "9999", prio)
 
         base = dict(sorted(valid, key=sort_key)[0][2])
@@ -404,9 +542,34 @@ class LicenseManager:
                 base["activated_at"] = state.get("activated_at", "")
                 base["activation_code"] = state.get("activation_code", "")
                 break
+        stored_device = _normalize_device_components(
+            base.get("device_components"))
+        if not stored_device:
+            # Migração da Fase 3: estado antigo, sem vínculo, vincula o
+            # dispositivo da primeira abertura sem travar cliente legítimo
+            # (ativado ou em teste). A partir daqui a cópia simples trava.
+            base["v"] = 2
+            base["device_components"] = dict(self.device_components)
+            base["device_bound_at"] = now.isoformat(timespec="seconds")
+            self.device_migrated = True
+        elif device_match(stored_device, self.device_components)[2]:
+            # Dispositivo aceito: componentes que mudaram de forma comum
+            # (nome, usuário, rede, um componente forte) são atualizados
+            # gradualmente para a próxima abertura.
+            merged = dict(stored_device)
+            merged.update(self.device_components)
+            base["device_components"] = merged
+            base["v"] = 2
+        else:
+            # Cópia em outro computador: não revincula, não atualiza os
+            # espelhos e trava até a transferência legítima.
+            base["device_components"] = stored_device
+            self.device_mismatch = True
         return base
 
     def _touch(self):
+        if self.device_mismatch:
+            return
         now = self.now_fn()
         last_seen = self._parse_dt(self.state.get("last_seen"))
         if last_seen is None or now > last_seen:
@@ -427,8 +590,9 @@ class LicenseManager:
 
     @property
     def is_activated(self):
-        return bool(self.state.get("activation_code")) and \
-            self._activation_verified(self.state)
+        return (not self.device_mismatch
+                and bool(self.state.get("activation_code"))
+                and self._activation_verified(self.state))
 
     def status(self) -> dict:
         now = self.now_fn()
@@ -443,11 +607,16 @@ class LicenseManager:
             "workshop": self.state.get("activated_workshop") or "",
             "activated_at": self._parse_dt(self.state.get("activated_at")),
             "first_run": self.first_run,
+            "device_mismatch": self.device_mismatch,
+            "device_migrated": self.device_migrated,
         }
+        if self.device_mismatch:
+            result["state"] = "dispositivo"
+            return result
         if self.is_activated:
             result["state"] = "ativado"
             return result
-        if self.tampered:
+        if self.tampered or trial_start > now + timedelta(days=1):
             result["state"] = "adulterado"
             return result
         if now.date() < last_seen.date():
@@ -464,10 +633,16 @@ class LicenseManager:
 
     @property
     def locked(self) -> bool:
-        return self.status()["state"] in ("vencido", "relogio", "adulterado")
+        return self.status()["state"] in (
+            "vencido", "relogio", "adulterado", "dispositivo")
 
     def activate(self, code: str) -> str:
         """Ativa permanentemente com o código do vendedor. Devolve a oficina."""
+        if self.device_mismatch:
+            raise ValidationError(
+                "Esta licença pertence a outro computador. Para usar "
+                "neste, faça a transferência: gere o novo código desta "
+                "instalação e peça um novo código de ativação ao vendedor.")
         workshop = verify_activation_code(code, self.install_code)
         self.state["activated_workshop"] = workshop
         self.state["activated_at"] = self.now_fn().isoformat(timespec="seconds")
@@ -475,3 +650,34 @@ class LicenseManager:
         self.tampered = False
         self._touch()
         return workshop
+
+
+    def prepare_transfer(self) -> str:
+        """Transferência legítima para este computador (A4).
+
+        Gera um novo código de instalação vinculado a este dispositivo,
+        preservando dados (o banco não é tocado) e o início do teste
+        original — não concede teste novo nem reaproveita a ativação
+        antiga. O cliente envia o novo código ao vendedor e ativa com
+        o código novo. Devolve o novo código da instalação.
+        """
+        now = self.now_fn()
+        previous = self.state.get("install_code") or ""
+        self.state = {
+            "v": 2,
+            "install_code": new_install_code(),
+            "trial_start": self.state.get("trial_start")
+            or now.isoformat(timespec="seconds"),
+            "last_seen": now.isoformat(timespec="seconds"),
+            "activated_workshop": "",
+            "activated_at": "",
+            "activation_code": "",
+            "device_components": dict(self.device_components),
+            "device_bound_at": now.isoformat(timespec="seconds"),
+            "transfer_from": previous,
+            "transfer_prepared_at": now.isoformat(timespec="seconds"),
+        }
+        self.device_mismatch = False
+        self.tampered = False
+        self._touch()
+        return self.install_code

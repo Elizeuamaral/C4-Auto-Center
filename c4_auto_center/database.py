@@ -169,6 +169,8 @@ CREATE TABLE IF NOT EXISTS audit_log (
     entity TEXT NOT NULL DEFAULT '',
     entity_id INTEGER,
     detail TEXT DEFAULT '',
+    prev_hash TEXT NOT NULL DEFAULT '',
+    entry_hash TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 CREATE TABLE IF NOT EXISTS users (
@@ -180,7 +182,11 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL DEFAULT 'usuario' CHECK (role IN ('admin', 'usuario')),
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    last_login_at TEXT
+    last_login_at TEXT,
+    failed_login_count INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT,
+    password_changed_at TEXT,
+    session_version INTEGER NOT NULL DEFAULT 1
 );
 """
 
@@ -243,14 +249,26 @@ _BACKUP_SCHEMA = {
     "audit_log": {"id": "INTEGER", "actor_id": "INTEGER",
                   "action": "TEXT", "entity": "TEXT",
                   "entity_id": "INTEGER", "detail": "TEXT",
+                  "prev_hash": "TEXT", "entry_hash": "TEXT",
                   "created_at": "TEXT"},
     "users": {"id": "INTEGER", "name": "TEXT", "username": "TEXT",
               "username_norm": "TEXT", "password_hash": "TEXT",
               "role": "TEXT", "active": "INTEGER", "created_at": "TEXT",
-              "last_login_at": "TEXT"},
+              "last_login_at": "TEXT",
+              "failed_login_count": "INTEGER", "locked_until": "TEXT",
+              "password_changed_at": "TEXT",
+              "session_version": "INTEGER"},
 }
 _BACKUP_OPTIONAL_TABLES = {"users", "payments", "stock_movements",
                           "audit_log"}
+# Colunas acrescentadas por migrações aditivas: backup antigo sem elas
+# continua restaurável e ganha os padrões na preparação da cópia.
+_BACKUP_OPTIONAL_COLUMNS = {
+    ("parts", "active"),
+    ("audit_log", "prev_hash"), ("audit_log", "entry_hash"),
+    ("users", "failed_login_count"), ("users", "locked_until"),
+    ("users", "password_changed_at"), ("users", "session_version"),
+}
 # Chaves estrangeiras obrigatórias: tabela -> {(coluna, tabela_destino)}.
 _BACKUP_FOREIGN_KEYS = {
     "vehicles": {("client_id", "clients")},
@@ -289,8 +307,19 @@ def format_qty(value) -> str:
 # para esse algoritmo. A senha nunca é guardada em texto puro: só o
 # resultado com salt aleatório exclusivo de cada usuário.
 PASSWORD_ITERATIONS = 600_000
-PASSWORD_MIN_LENGTH = 6
+PASSWORD_MIN_LENGTH = 10
+PASSWORD_MAX_LENGTH = 128
+LOGIN_MAX_FAILURES = 5
+LOGIN_LOCK_MINUTES = 15
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,30}$")
+# Senhas óbvias recusadas na criação/redefinição (senhas antigas já
+# cadastradas continuam entrando; a regra nova não tranca ninguém).
+_COMMON_PASSWORDS = {
+    "1234567890", "123456789a", "abcdefghij", "senha12345",
+    "senha123456", "password123", "qwerty1234", "admin12345",
+    "oficina123", "c4autocenter", "mudar12345", "trocar1234",
+    "1111111111", "0000000000", "abc1234567", "1q2w3e4r5t",
+}
 
 
 def hash_password(password: str) -> str:
@@ -310,13 +339,26 @@ def verify_password(password: str, stored: str) -> bool:
         algorithm, iterations, salt_b64, digest_b64 = str(stored).split("$", 3)
         if algorithm != "pbkdf2-sha256":
             return False
-        salt = base64.b64decode(salt_b64)
-        expected = base64.b64decode(digest_b64)
+        iterations = int(iterations)
+        if not 100_000 <= iterations <= 2_000_000:
+            return False
+        salt = base64.b64decode(salt_b64, validate=True)
+        expected = base64.b64decode(digest_b64, validate=True)
+        if not 8 <= len(salt) <= 64 or len(expected) != 32:
+            return False
         candidate = hashlib.pbkdf2_hmac(
-            "sha256", str(password).encode("utf-8"), salt, int(iterations))
-    except (ValueError, TypeError):
+            "sha256", str(password).encode("utf-8"), salt, iterations)
+    except Exception:
         return False
     return hmac.compare_digest(candidate, expected)
+
+
+# Hash fictício com o mesmo custo do real: usuário inexistente passa
+# pela mesma verificação, sem denunciar existência pelo tempo (M5).
+_DUMMY_PASSWORD_HASH = (
+    "pbkdf2-sha256$600000$"
+    "AAAAAAAAAAAAAAAAAAAAAA==$"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 
 
 def data_folder() -> str:
@@ -341,7 +383,8 @@ def demo_db_path() -> str:
 
 
 class Database:
-    def __init__(self, path: str | None = None):
+    def __init__(self, path: str | None = None, now_fn=None):
+        self._now_fn = now_fn or datetime.now
         self._actor_id = None
         self._tx_depth = 0
         self._tx_counter = 0
@@ -452,6 +495,25 @@ class Database:
             self.conn.execute(
                 "ALTER TABLE parts ADD COLUMN active"
                 " INTEGER NOT NULL DEFAULT 1")
+        # Fase 3: bloqueio de login/sessão e cadeia de auditoria.
+        user_columns = {row[1] for row in
+                        self.conn.execute("PRAGMA table_info(users)")}
+        for column, declaration in (
+                ("failed_login_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("locked_until", "TEXT"),
+                ("password_changed_at", "TEXT"),
+                ("session_version", "INTEGER NOT NULL DEFAULT 1")):
+            if column not in user_columns:
+                self.conn.execute(
+                    f"ALTER TABLE users ADD COLUMN {column} {declaration}")
+        audit_columns = {row[1] for row in
+                         self.conn.execute("PRAGMA table_info(audit_log)")}
+        for column in ("prev_hash", "entry_hash"):
+            if column not in audit_columns:
+                self.conn.execute(
+                    f"ALTER TABLE audit_log ADD COLUMN {column}"
+                    " TEXT NOT NULL DEFAULT ''")
+        self._backfill_audit_chain()
         # Backfill: conta paga legada sem lançamento vira um pagamento.
         self.conn.execute(
             "INSERT INTO payments (receivable_id, amount_cents,"
@@ -500,11 +562,123 @@ class Database:
                 "Peça a um administrador do sistema.")
         return actor
 
-    def _audit(self, action, entity="", entity_id=None, detail=""):
+    # ---------- trilha de auditoria encadeada (LGPD) ----------
+    @staticmethod
+    def _sanitize_audit_detail(detail) -> str:
+        """Detalhe de trilha sem senha/token/código nem contato pessoal."""
+        text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(detail or ""))
+        text = re.sub(
+            r"(?i)\b(senha|password|token|chave(?:\s+privada)?|"
+            r"c[oó]digo(?:\s+de\s+ativa[cç][aã]o)?|segredo)"
+            r"\s*[:=]?\s*\S+",
+            r"\1=[mascarado]", text)
+        text = re.sub(r"[\w.+-]+@[\w-]+\.[\w.-]+", "[e-mail mascarado]",
+                      text)
+        text = re.sub(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b",
+                      "[documento mascarado]", text)
+        text = re.sub(r"\b\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}\b",
+                      "[documento mascarado]", text)
+        text = re.sub(r"(?<!\d)(?:\+?55\s*)?\(?\d{2}\)?\s*"
+                      r"9?\d{4}[- ]\d{4}(?!\d)",
+                      "[telefone mascarado]", text)
+        return " ".join(text.split())[:500]
+
+    @staticmethod
+    def _audit_entry_hash(prev_hash, actor_id, action, entity,
+                          entity_id, detail, created_at) -> str:
+        canonical = "\x1f".join([
+            prev_hash or "", "" if actor_id is None else str(actor_id),
+            str(action or ""), str(entity or ""),
+            "" if entity_id is None else str(entity_id),
+            str(detail or ""), str(created_at or "")])
+        return hashlib.sha256(
+            ("C4AutoCenter-auditoria-v1\x1f" + canonical).encode("utf-8")
+        ).hexdigest()
+
+    def _backfill_audit_chain(self):
+        """Encadeia registros antigos (migração aditiva, idempotente)."""
+        rows = self.conn.execute(
+            "SELECT id, actor_id, action, entity, entity_id, detail,"
+            " prev_hash, entry_hash, created_at FROM audit_log"
+            " ORDER BY id").fetchall()
+        prev_hash = ""
+        for row in rows:
+            if row[7]:
+                prev_hash = row[7]
+                continue
+            entry_hash = self._audit_entry_hash(
+                prev_hash, row[1], row[2], row[3], row[4], row[5], row[8])
+            self.conn.execute(
+                "UPDATE audit_log SET prev_hash=?, entry_hash=?"
+                " WHERE id=?", (prev_hash, entry_hash, row[0]))
+            prev_hash = entry_hash
+
+    def _audit(self, action, entity="", entity_id=None, detail="",
+               actor_id=None):
+        """Registra operação relevante com usuário e elo da cadeia.
+
+        Nunca recebe senha/token: o detalhe é sanitizado e truncado.
+        Quem chama confirma na mesma transação da operação auditada.
+        """
+        detail = self._sanitize_audit_detail(detail)
+        actor = self._actor_id if actor_id is None else actor_id
+        created_at = self._now_fn().strftime("%Y-%m-%d %H:%M:%S")
+        last = self.conn.execute(
+            "SELECT entry_hash FROM audit_log ORDER BY id DESC"
+            " LIMIT 1").fetchone()
+        prev_hash = last[0] if last else ""
+        entry_hash = self._audit_entry_hash(
+            prev_hash, actor, action, entity, entity_id, detail,
+            created_at)
         self.conn.execute(
             "INSERT INTO audit_log (actor_id, action, entity,"
-            " entity_id, detail) VALUES (?, ?, ?, ?, ?)",
-            (self._actor_id, action, entity, entity_id, detail))
+            " entity_id, detail, prev_hash, entry_hash, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (actor, action, entity, entity_id, detail, prev_hash,
+             entry_hash, created_at))
+        return entry_hash
+
+    def audit_log_entries(self, limit=200):
+        """Registros recentes da trilha (somente administrador)."""
+        self._require_admin_actor("consultar a trilha de auditoria")
+        return self._rows(
+            "SELECT a.*, u.name AS actor_name, u.username AS"
+            " actor_username FROM audit_log a"
+            " LEFT JOIN users u ON u.id = a.actor_id"
+            " ORDER BY a.id DESC LIMIT ?", (int(limit),))
+
+    def verify_audit_log(self) -> dict:
+        """Confere a cadeia: adulterar/apagar do meio quebra o elo."""
+        rows = self._rows("SELECT * FROM audit_log ORDER BY id")
+        prev_hash = ""
+        for row in rows:
+            expected = self._audit_entry_hash(
+                prev_hash, row["actor_id"], row["action"], row["entity"],
+                row["entity_id"], row["detail"], row["created_at"])
+            if (row.get("prev_hash") or "") != prev_hash or \
+                    not hmac.compare_digest(
+                        str(row.get("entry_hash") or ""), expected):
+                return {"ok": False, "entries": len(rows),
+                        "broken_id": row["id"]}
+            prev_hash = row["entry_hash"]
+        return {"ok": True, "entries": len(rows), "broken_id": None}
+
+    def validate_session(self, user_id, session_version=None):
+        """Revalida a sessão aberta contra o banco (M7).
+
+        Devolve o usuário atual se continua ativo e na mesma versão de
+        sessão; desativação, exclusão, troca de senha ou de perfil
+        invalidam a sessão antiga.
+        """
+        if user_id is None:
+            return None
+        row = self._one("SELECT * FROM users WHERE id=?", (user_id,))
+        if not row or not row["active"]:
+            return None
+        if session_version is not None and int(
+                row.get("session_version") or 1) != int(session_version):
+            return None
+        return self._public_user(row)
 
     @staticmethod
     def _qty(value, field="Quantidade"):
@@ -606,6 +780,11 @@ class Database:
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, str(value or "")),
             )
+        changed = [str(k) for k in values
+                   if not str(k).startswith("license_")]
+        if changed:
+            self._audit("alterar_configuracoes", "settings", None,
+                        "campos: " + ", ".join(sorted(changed)))
         self._commit()
 
     # ---------- usuários e acesso (login) ----------
@@ -616,6 +795,7 @@ class Database:
         user = dict(row)
         user.pop("password_hash", None)
         user.pop("username_norm", None)
+        user.pop("failed_login_count", None)
         user["active"] = bool(user.get("active"))
         user["role_label"] = USER_ROLE_LABELS.get(user.get("role"), user.get("role"))
         return user
@@ -635,13 +815,34 @@ class Database:
         return name, username, role
 
     @staticmethod
-    def _validate_password(password, confirmation):
+    def _validate_password(password, confirmation, username="",
+                           name=""):
+        """Política para senha nova (antigas continuam entrando)."""
         password = "" if password is None else str(password)
         confirmation = "" if confirmation is None else str(confirmation)
         if len(password) < PASSWORD_MIN_LENGTH:
             raise ValidationError(
                 f"Senha: use pelo menos {PASSWORD_MIN_LENGTH} caracteres. "
-                "Ex.: uma palavra conhecida + números.", field="password")
+                "Ex.: uma frase conhecida + números, como "
+                "oficina-abre-7.", field="password")
+        if len(password) > PASSWORD_MAX_LENGTH:
+            raise ValidationError(
+                f"Senha: use no máximo {PASSWORD_MAX_LENGTH} caracteres.",
+                field="password")
+        lowered = password.casefold()
+        if lowered in _COMMON_PASSWORDS or len(set(password)) == 1:
+            raise ValidationError(
+                "Senha: essa é uma senha comum demais e fácil de "
+                "adivinhar. Use uma frase conhecida só sua + números.",
+                field="password")
+        if username and lowered == str(username).casefold():
+            raise ValidationError(
+                "Senha: não pode ser igual ao nome de usuário.",
+                field="password")
+        if name and lowered == str(name).strip().casefold():
+            raise ValidationError(
+                "Senha: não pode ser igual ao nome da pessoa.",
+                field="password")
         if password != confirmation:
             raise ValidationError(
                 "Confirmar senha: as senhas não conferem. Digite a mesma "
@@ -689,36 +890,87 @@ class Database:
                 "e senha; novos usuários são criados em Configurações.")
         name, username, _role = self._validate_user_fields(
             name, username, "admin")
-        password = self._validate_password(password, confirmation)
+        password = self._validate_password(password, confirmation, username, name)
         cur = self.conn.execute(
             "INSERT INTO users (name, username, username_norm, password_hash,"
             " role, active) VALUES (?, ?, ?, ?, 'admin', 1)",
             (name, username, username.casefold(), hash_password(password)))
+        self._audit("criar_administrador", "users", cur.lastrowid,
+                    actor_id=cur.lastrowid)
         self._commit()
         self.set_actor(cur.lastrowid)
         return self.get_user(cur.lastrowid)
 
     def authenticate(self, username, password):
-        """Login. Erro genérico para usuário inexistente/senha errada."""
+        """Login com bloqueio temporário e sem enumeração (M5).
+
+        Erro genérico para usuário inexistente/senha errada, com o
+        mesmo custo de verificação nos dois casos. Cinco falhas
+        consecutivas bloqueiam por 15 minutos (persistido); sucesso
+        zera o contador. Tentativas vão para a trilha sem a senha.
+        """
         username = str(username or "").strip()
         if not username:
             raise ValidationError("Informe o usuário.", field="username")
         if not password:
             raise ValidationError("Informe a senha.", field="password")
+        now = self._now_fn()
         row = self._one(
             "SELECT * FROM users WHERE username_norm=?",
             (username.casefold(),))
-        if not row or not verify_password(password, row["password_hash"]):
+        locked_until = None
+        if row and row.get("locked_until"):
+            try:
+                locked_until = datetime.fromisoformat(row["locked_until"])
+            except ValueError:
+                locked_until = None
+        stored_hash = row["password_hash"] if row else _DUMMY_PASSWORD_HASH
+        password_ok = verify_password(password, stored_hash)
+        if locked_until and locked_until > now:
+            minutes = max(1, int(
+                (locked_until - now).total_seconds() // 60) + 1)
+            self._audit("login_bloqueado", "users", row["id"],
+                        actor_id=row["id"])
+            self._commit()
+            raise ValidationError(
+                "Muitas tentativas incorretas. Aguarde "
+                f"{minutes} minuto(s) e tente de novo, ou peça a um "
+                "administrador para redefinir a senha.",
+                field="password")
+        if not row or not password_ok:
+            if row:
+                failures = int(row.get("failed_login_count") or 0) + 1
+                lock_until = None
+                if failures >= LOGIN_MAX_FAILURES:
+                    lock_until = now + timedelta(
+                        minutes=LOGIN_LOCK_MINUTES)
+                self.conn.execute(
+                    "UPDATE users SET failed_login_count=?,"
+                    " locked_until=? WHERE id=?",
+                    (failures,
+                     lock_until.strftime("%Y-%m-%d %H:%M:%S")
+                     if lock_until else None, row["id"]))
+                self._audit(
+                    "login_bloqueado" if lock_until else "login_falhou",
+                    "users", row["id"],
+                    f"tentativas consecutivas: {failures}",
+                    actor_id=row["id"])
+                self._commit()
             raise ValidationError(
                 "Usuário ou senha incorretos. Confira e tente de novo.",
                 field="password")
         if not row["active"]:
+            self._audit("login_usuario_desativado", "users", row["id"],
+                        actor_id=row["id"])
+            self._commit()
             raise ValidationError(
                 "Este usuário está desativado. Peça a um administrador "
                 "para reativar o acesso.", field="username")
         self.conn.execute(
-            "UPDATE users SET last_login_at=? WHERE id=?",
-            (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), row["id"]))
+            "UPDATE users SET last_login_at=?, failed_login_count=0,"
+            " locked_until=NULL WHERE id=?",
+            (now.strftime("%Y-%m-%d %H:%M:%S"), row["id"]))
+        self._audit("login", "users", row["id"], actor_id=row["id"])
         self._commit()
         self.set_actor(row["id"])
         return self.get_user(row["id"])
@@ -728,11 +980,14 @@ class Database:
         self._require_admin(actor_id)
         name, username, role = self._validate_user_fields(name, username, role)
         self._check_username_free(username)
-        password = self._validate_password(password, confirmation)
+        password = self._validate_password(
+            password, confirmation, username, name)
         cur = self.conn.execute(
             "INSERT INTO users (name, username, username_norm, password_hash,"
             " role, active) VALUES (?, ?, ?, ?, ?, 1)",
             (name, username, username.casefold(), hash_password(password), role))
+        self._audit("criar_usuario", "users", cur.lastrowid,
+                    f"perfil: {role}", actor_id=actor_id)
         self._commit()
         return self.get_user(cur.lastrowid)
 
@@ -754,20 +1009,31 @@ class Database:
                 "ser rebaixado. Crie ou ative outro administrador antes.",
                 field="role")
         self.conn.execute(
-            "UPDATE users SET name=?, username=?, username_norm=?, role=?"
-            " WHERE id=?",
-            (name, username, username.casefold(), role, user_id))
+            "UPDATE users SET name=?, username=?, username_norm=?, role=?,"
+            " session_version=session_version + ? WHERE id=?",
+            (name, username, username.casefold(), role,
+             1 if role != current["role"] else 0, user_id))
+        self._audit("alterar_usuario", "users", user_id,
+                    f"perfil: {current['role']} -> {role}",
+                    actor_id=actor_id)
         self._commit()
         return self.get_user(user_id)
 
     def reset_user_password(self, actor_id, user_id, password, confirmation):
         self._require_admin(actor_id)
-        if not self._one("SELECT id FROM users WHERE id=?", (user_id,)):
+        target = self._one("SELECT * FROM users WHERE id=?", (user_id,))
+        if not target:
             raise ValidationError("Usuário não encontrado.")
-        password = self._validate_password(password, confirmation)
+        password = self._validate_password(
+            password, confirmation, target["username"], target["name"])
         self.conn.execute(
-            "UPDATE users SET password_hash=? WHERE id=?",
-            (hash_password(password), user_id))
+            "UPDATE users SET password_hash=?, failed_login_count=0,"
+            " locked_until=NULL, password_changed_at=?,"
+            " session_version=session_version + 1 WHERE id=?",
+            (hash_password(password),
+             self._now_fn().strftime("%Y-%m-%d %H:%M:%S"), user_id))
+        self._audit("redefinir_senha", "users", user_id,
+                    actor_id=actor_id)
         self._commit()
         return self.get_user(user_id)
 
@@ -787,8 +1053,11 @@ class Database:
                 "Este é o último administrador ativo: ele não pode ser "
                 "desativado. Crie ou ative outro administrador antes.")
         self.conn.execute(
-            "UPDATE users SET active=? WHERE id=?",
+            "UPDATE users SET active=?,"
+            " session_version=session_version + 1 WHERE id=?",
             (1 if active else 0, user_id))
+        self._audit("ativar_usuario" if active else "desativar_usuario",
+                    "users", user_id, actor_id=actor_id)
         self._commit()
         return self.get_user(user_id)
 
@@ -807,6 +1076,8 @@ class Database:
                 "Este é o último administrador ativo: ele não pode ser "
                 "excluído. Crie ou ative outro administrador antes.")
         self.conn.execute("DELETE FROM users WHERE id=?", (user_id,))
+        self._audit("excluir_usuario", "users", user_id,
+                    actor_id=actor_id)
         self._commit()
 
     # ---------- clientes e veículos ----------
@@ -852,6 +1123,7 @@ class Database:
             )
         self.conn.execute("DELETE FROM vehicles WHERE client_id=?", (client_id,))
         self.conn.execute("DELETE FROM clients WHERE id=?", (client_id,))
+        self._audit("excluir_cliente", "clients", client_id)
         self._commit()
 
     def list_clients(self, search=""):
@@ -933,6 +1205,7 @@ class Database:
                 "histórico."
             )
         self.conn.execute("DELETE FROM vehicles WHERE id=?", (vehicle_id,))
+        self._audit("excluir_veiculo", "vehicles", vehicle_id)
         self._commit()
 
     def list_vehicles(self, client_id=None):
@@ -959,6 +1232,83 @@ class Database:
             order["total_cents"] = self.os_total(order["id"])
             order["status_label"] = OS_STATUS_LABELS.get(order["status"], order["status"])
         return orders
+
+    # ---------- LGPD: exportação e anonimização ----------
+    def export_client_data(self, client_id) -> dict:
+        """Dados pessoais e histórico de um cliente (só administrador).
+
+        Não inclui senhas, hashes, licença nem dados de outros clientes.
+        O arquivo gerado contém dados pessoais: guardar com proteção.
+        """
+        self._require_admin_actor("exportar dados de cliente")
+        client = self.get_client(client_id)
+        if not client:
+            raise ValidationError("Cliente não encontrado.")
+        vehicles = self.list_vehicles(client_id)
+        appointments = self._rows(
+            "SELECT * FROM appointments WHERE client_id=? ORDER BY id",
+            (client_id,))
+        quotes = self._rows(
+            "SELECT * FROM quotes WHERE client_id=? ORDER BY id",
+            (client_id,))
+        for quote in quotes:
+            quote["items"] = self.quote_items(quote["id"])
+            quote["total_cents"] = self.quote_total(quote["id"])
+        orders = self._rows(
+            "SELECT * FROM service_orders WHERE client_id=? ORDER BY id",
+            (client_id,))
+        for order in orders:
+            order["items"] = self.os_items(order["id"])
+            order["total_cents"] = self.os_total(order["id"])
+        receivables = self._rows(
+            "SELECT r.* FROM receivables r"
+            " JOIN service_orders o ON o.id = r.os_id"
+            " WHERE o.client_id=? ORDER BY r.id", (client_id,))
+        for receivable in receivables:
+            receivable["payments"] = self.list_payments(receivable["id"])
+        self._audit("exportar_dados_cliente", "clients", client_id)
+        self._commit()
+        return {
+            "exported_at": self._now_fn().isoformat(timespec="seconds"),
+            "client": client,
+            "vehicles": vehicles,
+            "appointments": appointments,
+            "quotes": quotes,
+            "service_orders": orders,
+            "receivables": receivables,
+        }
+
+    def anonymize_client(self, client_id):
+        """Apaga dados pessoais mantendo o histórico financeiro (LGPD).
+
+        Nome/contato/documento/endereço/observações e placas são
+        removidos; datas, itens e valores permanecem para conciliação.
+        Irreversível: exportar antes se houver necessidade legítima.
+        """
+        self._require_admin_actor("anonimizar cliente")
+        if not self.get_client(client_id):
+            raise ValidationError("Cliente não encontrado.")
+        with self._atomic():
+            self.conn.execute(
+                "UPDATE clients SET name=?, phone='', email='',"
+                " document='', address='', notes='' WHERE id=?",
+                (f"Cliente anonimizado #{client_id}", client_id))
+            for vehicle in self.list_vehicles(client_id):
+                self.conn.execute(
+                    "UPDATE vehicles SET plate=?, color='' WHERE id=?",
+                    (f"ANON-{vehicle['id']}", vehicle["id"]))
+            self.conn.execute(
+                "UPDATE appointments SET notes='', responsible=''"
+                " WHERE client_id=?", (client_id,))
+            self.conn.execute(
+                "UPDATE quotes SET notes='' WHERE client_id=?",
+                (client_id,))
+            self.conn.execute(
+                "UPDATE service_orders SET problem='', diagnosis='',"
+                " mechanic='' WHERE client_id=?", (client_id,))
+            self._audit("anonimizar_cliente", "clients", client_id)
+            self._commit()
+        return self.get_client(client_id)
 
     # ---------- serviços e peças ----------
     def create_service(self, name, category="Geral", price_cents=0, duration_min=60, description=""):
@@ -992,6 +1342,7 @@ class Database:
     def delete_service(self, service_id):
         self._require_admin_actor("excluir serviços")
         self.conn.execute("UPDATE services SET active=0 WHERE id=?", (service_id,))
+        self._audit("excluir_servico", "services", service_id)
         self._commit()
 
     def list_services(self, search=""):
@@ -1108,6 +1459,8 @@ class Database:
                     (part_id,))
                 self.conn.execute(
                     "DELETE FROM parts WHERE id=?", (part_id,))
+        self._audit("excluir_peca", "parts", part_id,
+                    "desativada (com histórico)" if used else "excluída")
         self._commit()
 
     def list_parts(self, search="", include_inactive=False):
@@ -1652,6 +2005,7 @@ class Database:
                 "Orçamento aprovado/convertido em OS não pode ser "
                 "excluído, para preservar o histórico.")
         self.conn.execute("DELETE FROM quotes WHERE id=?", (quote_id,))
+        self._audit("excluir_orcamento", "quotes", quote_id)
         self._commit()
 
     def reopen_quote(self, quote_id, reason=""):
@@ -2071,6 +2425,9 @@ class Database:
             self.conn.backup(dest)
         finally:
             dest.close()
+        self._audit("gerar_backup", "database", None,
+                    "backup gerado pelo administrador")
+        self._commit()
         return destination
 
     # ---------- restauração segura de backup (C1) ----------
@@ -2127,7 +2484,8 @@ class Database:
                     f"PRAGMA table_info({table})").fetchall()
                 found = {row[1]: row for row in info}
                 for column, declared in columns.items():
-                    if column not in found and column in ("active",):
+                    if column not in found and (
+                            (table, column) in _BACKUP_OPTIONAL_COLUMNS):
                         continue
                     if column not in found:
                         raise cls._invalid_backup(
@@ -2228,7 +2586,8 @@ class Database:
         automaticamente a cópia de segurança. Devolve o caminho da
         cópia de segurança criada.
         """
-        self._require_admin_actor("restaurar backup")
+        restore_actor = self._require_admin_actor("restaurar backup")
+        restore_actor_id = restore_actor["id"] if restore_actor else None
         if self.path == ":memory:":
             raise ValidationError(
                 "Banco em memória não pode ser restaurado de arquivo.")
@@ -2328,6 +2687,15 @@ class Database:
                 "A restauração falhou e a base anterior foi recuperada "
                 "automaticamente, sem perda de dados. A cópia de "
                 f"segurança ficou em: {safety}") from exc
+        try:
+            actor = self.validate_session(restore_actor_id)
+            self._audit(
+                "restaurar_backup", "database", None,
+                "backup restaurado pelo administrador",
+                actor_id=actor["id"] if actor else None)
+            self._commit()
+        except Exception:
+            pass
         return safety
 
     def reset_data(self, delete_services=False):
@@ -2385,6 +2753,9 @@ class Database:
                 "INSERT INTO services (name, category, price_cents,"
                 " duration_min, description) VALUES (?, ?, ?, ?, ?)",
                 DEFAULT_SERVICES)
+        self._audit("comecar_do_zero", "database", None,
+                    "serviços excluídos" if delete_services
+                    else "catálogo padrão restaurado")
         self._commit()
 
     def seed_demo(self):

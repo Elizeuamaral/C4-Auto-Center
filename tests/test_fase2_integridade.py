@@ -81,8 +81,8 @@ class Fase2Test(unittest.TestCase):
 
     # ---------- A3 documentos concluídos ----------
     def test_delivered_os_immutable_and_reopen(self):
-        self.db.create_first_admin("Admin", "admin", "senha123",
-                                   "senha123")
+        self.db.create_first_admin("Admin", "admin", "oficina-2026",
+                                   "oficina-2026")
         os_id = self.make_os(10000)
         receivable = self.deliver(os_id)
         item = self.db.os_items(os_id)[0]
@@ -106,8 +106,8 @@ class Fase2Test(unittest.TestCase):
         self.assertEqual(len(self.db.list_receivables()), 1)
 
     def test_reopen_blocked_with_payment_until_reversed(self):
-        self.db.create_first_admin("Admin", "admin", "senha123",
-                                   "senha123")
+        self.db.create_first_admin("Admin", "admin", "oficina-2026",
+                                   "oficina-2026")
         os_id = self.make_os(10000)
         receivable = self.deliver(os_id)
         payment = self.db.register_payment(receivable, "Pix",
@@ -120,8 +120,8 @@ class Fase2Test(unittest.TestCase):
                          "pronto")
 
     def test_cancel_os_returns_stock(self):
-        self.db.create_first_admin("Admin", "admin", "senha123",
-                                   "senha123")
+        self.db.create_first_admin("Admin", "admin", "oficina-2026",
+                                   "oficina-2026")
         part = self.db.create_part("Filtro", "F-1", 100, 200, stock=3)
         os_id = self.db.create_service_order(self.client, self.vehicle)
         self.db.add_os_item(os_id, "peca", part, "Filtro", 1.5, 200)
@@ -149,8 +149,8 @@ class Fase2Test(unittest.TestCase):
         self.assertEqual(self.db.approve_quote(quote), os_id)
 
     def test_quote_approval_rules_and_reopen(self):
-        self.db.create_first_admin("Admin", "admin", "senha123",
-                                   "senha123")
+        self.db.create_first_admin("Admin", "admin", "oficina-2026",
+                                   "oficina-2026")
         refused = self.db.create_quote(self.client, self.vehicle)
         self.db.add_quote_item(refused, "Serviço", 1, 10000)
         self.db.update_quote(refused, status="recusado")
@@ -169,8 +169,8 @@ class Fase2Test(unittest.TestCase):
 
     # ---------- financeiro ----------
     def test_partial_payment_settle_and_reverse(self):
-        self.db.create_first_admin("Admin", "admin", "senha123",
-                                   "senha123")
+        self.db.create_first_admin("Admin", "admin", "oficina-2026",
+                                   "oficina-2026")
         os_id = self.make_os(10000)
         receivable = self.deliver(os_id)
         first = self.db.register_payment(receivable, "Pix",
@@ -234,11 +234,11 @@ class Fase2Test(unittest.TestCase):
     # ---------- A8 permissões ----------
     def test_common_user_blocked_in_data_layer(self):
         admin = self.db.create_first_admin("Admin", "admin",
-                                           "senha123", "senha123")
+                                           "oficina-2026", "oficina-2026")
         common = self.db.create_user(admin["id"], "Comum", "comum",
-                                     "senha123", "senha123")
+                                     "oficina-2026", "oficina-2026")
         part = self.db.create_part("Filtro", "F-1", 100, 200, stock=3)
-        self.db.authenticate("comum", "senha123")
+        self.db.authenticate("comum", "oficina-2026")
         # Dia a dia permitido.
         client2 = self.db.create_client("Outro Cliente")
         os_id = self.db.create_service_order(client2)
@@ -265,7 +265,7 @@ class Fase2Test(unittest.TestCase):
         with self.assertRaises(ValidationError):
             self.db.delete_client(client2)
         # Administrador executa.
-        self.db.authenticate("admin", "senha123")
+        self.db.authenticate("admin", "oficina-2026")
         client3 = self.db.create_client("Sem Histórico")
         self.db.delete_client(client3)
 
@@ -293,8 +293,8 @@ class Fase2Test(unittest.TestCase):
                                    "11:00", 60, "José")
 
     def test_deletions_preserve_history(self):
-        self.db.create_first_admin("Admin", "admin", "senha123",
-                                   "senha123")
+        self.db.create_first_admin("Admin", "admin", "oficina-2026",
+                                   "oficina-2026")
         quote = self.db.create_quote(self.client, self.vehicle)
         with self.assertRaises(ValidationError) as ctx:
             self.db.delete_vehicle(self.vehicle)

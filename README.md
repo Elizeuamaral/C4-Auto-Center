@@ -131,12 +131,20 @@ Quem atualiza de uma versão anterior começa o teste de 7 dias na primeira
 abertura da v0.4.0, com aviso na tela — ninguém fica trancado de surpresa.
 Apagar o banco de dados não reinicia o teste nem desfaz a ativação, e
 voltar o relógio do computador também trava o sistema até corrigir a data
-ou ativar. Como todo sistema offline, a trava detém o uso casual; ela não
-é inquebrável por quem inspeciona o código-fonte.
+ou ativar. A licença é vinculada a este computador: copiar o arquivo de
+licença para outro computador não ativa o sistema lá. Se trocar de
+computador, instale o sistema no novo e peça a **transferência** ao
+vendedor (novo código da instalação, novo código de ativação; os dados
+podem vir pelo backup, mas a licença não vem junto). Troca comum de
+hardware não bloqueia. Como todo sistema offline, a trava detém a cópia
+simples e o uso casual; ela não é inquebrável por quem inspeciona e
+altera o código-fonte.
 
 **Backup:** na aba **Configurações**, use "Fazer backup..." e guarde a cópia
-fora do computador (pendrive ou nuvem). "Restaurar backup..." substitui os
-dados atuais pelos do arquivo escolhido.
+fora do computador, em pendrive ou pasta/nuvem protegida por senha: o
+arquivo contém dados pessoais dos clientes e os usuários do sistema.
+"Restaurar backup..." substitui os dados atuais pelos do arquivo
+escolhido, com validação e cópia de segurança automática antes.
 
 ## Login e usuários (v0.6.0)
 
@@ -151,8 +159,9 @@ acesso ao banco/backup (restaurar um backup anterior ou suporte do vendedor).
 O administrador gerencia os acessos em **Configurações → Usuários e acesso**:
 tabela com nome, usuário, perfil, status e último acesso; **Novo usuário**,
 **Editar**, **Redefinir senha**, **Ativar/Desativar** e **Excluir** (com
-confirmação). Usuário é único sem diferenciar maiúsculas, senha mínima de 6
-caracteres com confirmação, e erro de campo não fecha o formulário nem perde
+confirmação). Usuário é único sem diferenciar maiúsculas, senha nova com
+mínimo de 10 caracteres (senhas já cadastradas continuam valendo) e
+confirmação, e erro de campo não fecha o formulário nem perde
 o digitado. Proteções: ninguém exclui/desativa a si mesmo, muda o próprio
 perfil ou exclui/desativa/rebaixa o **último administrador ativo**.
 
@@ -162,7 +171,11 @@ Configurações**; **Administrador** vê tudo (usuários, licença, atualizaçã
 backup e começar do zero). O menu lateral mostra quem está logado e o botão
 **Sair / trocar usuário** volta ao login sem fechar o programa. Senhas são
 guardadas só como hash forte com salt por usuário (PBKDF2-HMAC-SHA256),
-nunca em texto puro. Ordem das travas: licença/teste vencido mostra a tela
+nunca em texto puro. Cinco tentativas de login erradas seguidas bloqueiam
+o usuário por 15 minutos. Em **Clientes**, o administrador pode
+**Exportar dados** de um cliente (arquivo com cadastro e histórico, para
+entregar ao titular) e **Anonimizar** um cliente com histórico, apagando
+os dados pessoais e mantendo datas e valores. Ordem das travas: licença/teste vencido mostra a tela
 de ativação **antes** do login; a **demonstração continua sem login**
 (vitrine identificada). **Começar do zero mantém usuários e senhas** (apaga
 só a base da oficina). O **backup inclui os usuários**; restaurar um backup

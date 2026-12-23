@@ -6,6 +6,7 @@ Configurações → Usuários e acesso). Demonstração continua sem login.
 from __future__ import annotations
 
 import calendar as calendar_module
+import json
 import os
 import subprocess
 import sys
@@ -738,6 +739,30 @@ class App:
         self._clear_root()
         self._build_login_screen()
 
+    def _refresh_session(self, warn=True):
+        """Revalida a sessão aberta contra o banco (Fase 3).
+
+        Desativação, exclusão, troca de senha ou de perfil feitas por
+        outro administrador valem na hora, sem fechar o programa.
+        """
+        if self.demo or not self.current_user:
+            return True
+        user = self.db.validate_session(
+            self.current_user.get("id"),
+            self.current_user.get("session_version"))
+        if user is None:
+            self.logout()
+            if warn:
+                messagebox.showwarning(
+                    "Sessão encerrada",
+                    "Seu acesso foi alterado por um administrador. "
+                    "Entre novamente com usuário e senha.",
+                    parent=self.root)
+            return False
+        self.current_user = user
+        self.db.set_actor(user.get("id"))
+        return True
+
     def _auth_card(self, title, subtitle):
         frame = tk.Frame(self.root, bg=SIDEBAR_BG)
         frame.pack(fill="both", expand=True)
@@ -838,7 +863,7 @@ class App:
         username_var, username_field = self._auth_field(
             body, "Usuário (para entrar, ex.: carlos.silva)")
         password_var, password_field = self._auth_field(
-            body, "Senha (mínimo 6 caracteres)", show="•")
+            body, "Senha (mínimo 10 caracteres)", show="•")
         confirm_var, confirm_field = self._auth_field(
             body, "Confirmar senha", show="•")
         show_var = tk.BooleanVar(value=False)
@@ -1219,6 +1244,15 @@ class App:
                 "sistema foi aberto. Corrija a data e a hora do Windows e "
                 "abra o sistema de novo — ou ative agora com o código do "
                 "vendedor. Seus dados estão salvos e nada foi apagado.")
+        elif status["state"] == "dispositivo":
+            title = "Licença de outro computador"
+            explanation = (
+                "Esta licença foi ativada em outro computador e não "
+                "pode ser copiada para este. Se você trocou de "
+                "computador, faça a transferência abaixo: o sistema "
+                "gera um novo código desta instalação, você envia ao "
+                "vendedor e ativa com o código novo. Seus dados estão "
+                "salvos e nada foi apagado.")
         elif status["state"] == "adulterado":
             title = "Ativação necessária"
             explanation = (
@@ -1259,12 +1293,37 @@ class App:
         buttons.pack(fill="x", pady=(16, 0))
         ttk.Button(buttons, text="Fechar", style="Secondary.TButton",
                    command=self.root.destroy).pack(side="right")
+        if status["state"] == "dispositivo":
+            ttk.Button(
+                buttons, text="Transferir para este computador",
+                style="Secondary.TButton",
+                command=self._prepare_license_transfer).pack(
+                    side="right", padx=(0, 8))
         ttk.Button(buttons, text="Ativar e liberar o sistema",
                    style="Primary.TButton", command=activate).pack(
                        side="right", padx=(0, 8))
         self.lock_code_text = code_text
         self.lock_activate = activate
         code_text.focus_set()
+
+    def _prepare_license_transfer(self):
+        if not messagebox.askyesno(
+                "Transferir licença",
+                "Gerar um novo código de instalação para este "
+                "computador?\n\nA ativação antiga continua válida só "
+                "no computador original. Envie o novo código ao "
+                "vendedor para receber um novo código de ativação. "
+                "Seus dados não são apagados.", parent=self.root):
+            return
+        self.license.prepare_transfer()
+        self._clear_root()
+        self._build_lock_screen()
+        messagebox.showinfo(
+            "Transferência preparada",
+            "Novo código desta instalação: "
+            f"{self.license.install_code}\n\nEnvie este código ao "
+            "vendedor e cole o novo código de ativação na tela.",
+            parent=self.root)
 
     def _build_topbar(self, content):
         topbar = tk.Frame(content, bg=CARD_BG)
@@ -1312,6 +1371,8 @@ class App:
         self.root.mainloop()
 
     def show_tab(self, key):
+        if not self._refresh_session():
+            return
         if key == "config" and not self.is_admin:
             messagebox.showwarning(
                 "Acesso restrito",
@@ -1343,6 +1404,8 @@ class App:
         focando o campo com problema quando ele é conhecido.
         """
         parent = parent or self.root
+        if not self._refresh_session():
+            return None
         try:
             return func()
         except ValidationError as exc:
@@ -2921,7 +2984,10 @@ class App:
                 ("Excluir cliente", self.delete_client, "Danger.TButton"),
                 ("Novo veículo", self.new_vehicle, "Secondary.TButton"),
                 ("Editar veículo", self.edit_vehicle, "Secondary.TButton"),
-                ("Excluir veículo", self.delete_vehicle, "Danger.TButton")]:
+                ("Excluir veículo", self.delete_vehicle, "Danger.TButton"),
+                ("Exportar dados", self.export_client_data,
+                 "Secondary.TButton"),
+                ("Anonimizar", self.anonymize_client, "Danger.TButton")]:
             ttk.Button(actions, text=text, style=style_name,
                        command=command).pack(side="left", padx=(0, 8))
 
@@ -3053,6 +3119,46 @@ class App:
         if client_id and messagebox.askyesno("Clientes", "Excluir este cliente?",
                                              parent=self.root):
             self.guard(lambda: (self.db.delete_client(client_id), self.refresh_all()))
+
+    def export_client_data(self):
+        client_id = selected_id(self.clients_tree)
+        if not client_id:
+            messagebox.showinfo("Clientes", "Selecione um cliente primeiro.",
+                                parent=self.root)
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self.root, defaultextension=".json",
+            initialfile=f"dados-cliente-{client_id}.json",
+            filetypes=[("Dados do cliente (JSON)", "*.json")])
+        if not path:
+            return
+
+        def export():
+            data = self.db.export_client_data(client_id)
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(data, handle, ensure_ascii=False, indent=2)
+            messagebox.showinfo(
+                "Exportar dados",
+                f"Dados exportados para:\n{path}\n\nO arquivo contém "
+                "dados pessoais: guarde com proteção e envie só para "
+                "quem tem direito a eles.", parent=self.root)
+
+        self.guard(export)
+
+    def anonymize_client(self):
+        client_id = selected_id(self.clients_tree)
+        if not client_id:
+            messagebox.showinfo("Clientes", "Selecione um cliente primeiro.",
+                                parent=self.root)
+            return
+        if messagebox.askyesno(
+                "Anonimizar cliente",
+                "Apagar nome, contato, documento, endereço, observações "
+                "e placas deste cliente, mantendo datas e valores do "
+                "histórico financeiro?\n\nIsso é irreversível. Se "
+                "precisar dos dados, exporte antes.", parent=self.root):
+            self.guard(lambda: (self.db.anonymize_client(client_id),
+                                self.refresh_all()))
 
     def _vehicle_form(self, title, initial, on_data):
         initial = initial or {}
@@ -3770,9 +3876,11 @@ class App:
               size=9, fg=TEXT_SECONDARY, wraplength=760).pack(
                   side="left", padx=(12, 0))
 
-        label(frame, "Dica: o backup inclui os usuários e senhas de acesso. Faça "
-              "backup regularmente e guarde uma cópia fora do "
-              "computador (pendrive ou nuvem). A restauração substitui todos os "
+        label(frame, "Dica: o backup contém dados pessoais dos clientes e os "
+              "usuários/senhas de acesso. Faça backup regularmente e "
+              "guarde uma cópia fora do computador, em pendrive ou "
+              "pasta/nuvem protegida por senha — trate o arquivo como "
+              "documento da oficina. A restauração substitui todos os "
               "dados atuais pelos do arquivo escolhido.",
               size=9, fg=TEXT_MUTED, bg=CONTENT_BG, wraplength=960).pack(
                   anchor="w", pady=(16, 0))
@@ -3950,7 +4058,10 @@ class App:
                 text=f"✓ Ativado para {status['workshop']}")
             self.license_detail_label.configure(
                 text=f"Ativação permanente neste computador{when}. "
-                     "O sistema não trava mais.")
+                     "O sistema não trava mais. Se trocar de computador, "
+                     "instale lá e peça a transferência ao vendedor: a "
+                     "licença não pode ser copiada de um computador "
+                     "para outro.")
             self.license_activate_button.configure(
                 text="Inserir outro código")
             if not self.license_activate_button.winfo_ismapped():

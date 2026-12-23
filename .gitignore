@@ -24,8 +24,14 @@ Thumbs.db
 # Licença/ativação (nunca versionar estado nem chave do vendedor)
 licenca.json
 *chave*privada*
+*private*key*
+gerador.py
 *gerador*ativacao*
 registro-ativacoes.json
+.env
+.env.*
+*.pem
+*.key
 
 # Instalador/atualizacao (binarios entregues como arquivo, fora do repo)
 *.exe
