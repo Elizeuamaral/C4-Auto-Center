@@ -1,6 +1,6 @@
 # C4 Auto Center — Relatório da Fase 1: Proteção dos Dados
 
-Data: 22/12/2026. Versão do sistema: 0.6.0 (sem alteração de número de versão).
+Data: 22/12/2026. Atualização documental: 23/12/2026 (publicação no GitHub e resultado da auditoria independente; nenhum código alterado). Versão do sistema: 0.6.0 (sem alteração de número de versão).
 Identificação do conjunto de alterações: **C4-FASE1-PROTECAO-DADOS**.
 Escopo executado: somente C1 (restauração de backup) e A1 (transações atômicas) da auditoria pré-comercial. Nenhum outro achado foi corrigido nesta fase e a Fase 2 não foi iniciada.
 
@@ -15,7 +15,7 @@ Escopo executado: somente C1 (restauração de backup) e A1 (transações atômi
 - Criado: `tests/test_fase1_protecao_dados.py` (15 testes novos; nenhum teste existente foi removido ou alterado).
 - Criado: `docs/RELATORIO_FASE1_C4.md` (este relatório).
 - Gerado fora do projeto: `C4-Auto-Center-RELATORIO-FASE1.pdf` (versão em PDF deste relatório).
-- Nenhuma tela foi alterada. Nenhum instalador, zip de cliente ou pacote de atualização foi gerado. Nada foi publicado no GitHub.
+- Nenhuma tela foi alterada. Nenhum instalador, zip de cliente ou pacote de atualização foi gerado. A Fase 1 foi publicada no GitHub na branch `feature/c4-fase1-protecao-dados` (ver "Situação do Git").
 
 ## C1 — Restauração de backup
 
@@ -86,7 +86,17 @@ Não executado: queda de energia real, Windows real e duas instâncias simultân
 
 ## Riscos remanescentes
 
-- Os demais achados da auditoria continuam abertos e fora do escopo desta fase, aguardando autorização: estoque fracionado (A2), documento entregue editável (A3), ativação transplantável (A4), repositório público (A5), build do instalador sem `assets` no GitHub (A6), gerador sem senha junto aos pacotes (A7), permissões só no menu (A8) e os médios e baixos.
+- Os demais achados altos da auditoria pré-comercial continuam **pendentes**, fora do escopo desta fase e aguardando autorização para as próximas fases:
+
+  - **A2 — Estoque fracionado vaza: cobra a fração, baixa o inteiro truncado.** Pendente.
+  - **A3 — OS entregue e orçamento aprovado continuam editáveis; financeiro diverge.** Pendente.
+  - **A4 — Ativação é transplantável: copiar o arquivo de licença ativa outro computador.** Pendente.
+  - **A5 — Repositório público expõe o produto inteiro.** Pendente.
+  - **A6 — Build a partir de clone limpo quebra: falta a pasta `assets` no repositório.** Pendente.
+  - **A7 — Gerador e chave privada em zip sem senha, junto dos pacotes do cliente.** Pendente.
+  - **A8 — Permissão de administrador existe só no menu e no CRUD de usuários.** Pendente.
+
+  Também seguem abertos os achados médios e baixos da auditoria.
 - A cópia de segurança automática fica na mesma pasta do banco: protege contra restauração errada e falha na troca, mas não contra perda do disco. Backup externo continua necessário, como já orientado.
 - Cópias de segurança antigas são preservadas e se acumulam na pasta de dados; não há limpeza automática nesta fase, por decisão de não apagar nada sem regra aprovada.
 - Backup continua sem senha/criptografia (achado médio da auditoria, fora do escopo).
@@ -94,4 +104,6 @@ Não executado: queda de energia real, Windows real e duas instâncias simultân
 
 ## Situação do Git
 
-A pasta local do projeto não é um repositório git: a sincronização com o GitHub é por snapshot. Por isso nenhum commit foi criado localmente e nada foi publicado. O conjunto de alterações está identificado como **C4-FASE1-PROTECAO-DADOS** neste relatório; o commit com essa mensagem será criado na publicação, quando houver autorização. Aguardando autorização para iniciar a Fase 2.
+A Fase 1 foi **publicada no GitHub** para auditoria independente, na branch **`feature/c4-fase1-protecao-dados`**, no commit **`dab018f367158aa26ffffdeb113236dab9578a16`** (mensagem `C4-FASE1-PROTECAO-DADOS`), tendo como pai a `main` da v0.6.0 (`f885813a9cede4676b4e03d646f69aa2b72c6cf3`). O commit contém somente três arquivos: `c4_auto_center/database.py`, `tests/test_fase1_protecao_dados.py` e este relatório. A `main` não foi modificada; não houve merge nem pull request. O Git foi inicializado na própria pasta do projeto, sem clone ou cópia, e os arquivos não rastreados (`docs/AUDITORIA_PRE_COMERCIAL_C4.md` e `assets/`) foram preservados fora do commit.
+
+**Auditoria independente:** a implementação da Fase 1 foi **aprovada com ressalvas** pela auditoria independente, conforme informado por Elizeu em 23/12/2026. As ressalvas não alteram o escopo já executado (somente C1 e A1); os achados A2, A3, A4, A5, A6, A7 e A8 permanecem pendentes, listados em "Riscos remanescentes", assim como os médios e baixos. A Fase 2 não foi iniciada e aguarda autorização.
