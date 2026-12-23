@@ -31,6 +31,19 @@ from .utils import (
     today_iso,
 )
 
+class RestoreAuditPendingError(ValidationError):
+    """Banco restaurado, mas trilha/âncora de auditoria pendentes (3R3).
+
+    Os dados restaurados e a cópia de segurança anterior foram
+    preservados; o que não se confirma é a integridade da trilha.
+    ``safety_path`` é a cópia de segurança da base anterior.
+    """
+
+    def __init__(self, message, safety_path=None):
+        super().__init__(message)
+        self.safety_path = safety_path
+
+
 OS_COLUMNS = ["aguardando", "em_execucao", "aguardando_pecas", "pronto"]
 OS_STATUS_LABELS = {
     "aguardando": "Aguardando",
@@ -528,6 +541,34 @@ class Database:
             " VALUES ('audit_anchor_initialized', '1')")
         self.conn.commit()
 
+    def _audit_anchor_pending(self):
+        """Pendência persistente da âncora (Fase 3R3) ou None.
+
+        'restauracao': banco restaurado sem trilha/âncora confirmadas
+        — só o procedimento administrativo autorizado resolve.
+        'gravacao': gravação da âncora falhou após commit comum — a
+        próxima gravação bem-sucedida resolve. Persistir a pendência
+        faz a próxima abertura identificá-la em vez de apresentar a
+        trilha como íntegra.
+        """
+        row = self._one(
+            "SELECT value FROM settings"
+            " WHERE key='audit_anchor_pending'")
+        value = row["value"] if row else None
+        return value if value in ("restauracao", "gravacao") else None
+
+    def _set_audit_anchor_pending(self, value, commit=True):
+        if value:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value)"
+                " VALUES ('audit_anchor_pending', ?)", (value,))
+        else:
+            self.conn.execute(
+                "DELETE FROM settings"
+                " WHERE key='audit_anchor_pending'")
+        if commit:
+            self.conn.commit()
+
     def _init_audit_anchor(self):
         """Migração da âncora sem encobrir adulteração (Fase 3R2).
 
@@ -539,6 +580,17 @@ class Database:
           ancora a ponta atual se a cadeia conferir.
         """
         if not self._audit_anchor_path:
+            return
+        if self._audit_anchor_pending():
+            # Pendência registrada (restauração ou gravação): não
+            # recriar/regravar a âncora na abertura — isso encobriria
+            # a divergência. A verificação reporta 'pendente' até o
+            # procedimento administrativo autorizado resolver.
+            self._audit_anchor_error = (
+                "Há uma pendência registrada na âncora da trilha de "
+                "auditoria (restauração ou gravação não confirmada). "
+                "A trilha não é apresentada como íntegra; um "
+                "administrador deve investigar e recuperar a âncora.")
             return
         state, _anchor = self._audit_anchor_state()
         if state == "confere_arquivo":
@@ -901,6 +953,16 @@ class Database:
             # encobriria a divergência. Só recuperação administrativa
             # registrada (force) a regrava.
             return False
+        if not force and self._audit_anchor_pending() == "restauracao":
+            # Pendência de restauração: commit comum não regrava a
+            # âncora por cima. Só a restauração completa ou a
+            # recuperação administrativa autorizada (force) resolvem.
+            self._audit_anchor_error = (
+                "A âncora da trilha de auditoria está pendente após "
+                "uma restauração não confirmada. A trilha não é "
+                "apresentada como íntegra; um administrador deve "
+                "investigar e recuperar a âncora.")
+            return False
         if not force:
             # Âncora apagada ou ilegível durante o uso também não é
             # recriada/sobrescrita pelo próximo commit comum.
@@ -933,12 +995,23 @@ class Database:
                 "preservados, mas a verificação da trilha fica em "
                 "falha até a gravação dar certo (verifique espaço "
                 "em disco e permissões da pasta).")
+            # Persistir a pendência: a próxima abertura também não
+            # apresenta a trilha como íntegra (Fase 3R3). Pendência
+            # de restauração não é rebaixada para 'gravacao'.
+            try:
+                if self._audit_anchor_pending() != "restauracao":
+                    self._set_audit_anchor_pending("gravacao")
+            except Exception:
+                pass
             if raise_on_error:
                 raise ValidationError(self._audit_anchor_error) from exc
             return False
         self._audit_anchor_dirty = False
         self._audit_anchor_missing = False
         self._audit_anchor_error = None
+        # Sucesso confirmado limpa a pendência persistente junto do
+        # marcador, na mesma confirmação.
+        self._set_audit_anchor_pending(None, commit=False)
         self._set_audit_anchor_marker()
         return True
 
@@ -1035,9 +1108,17 @@ class Database:
             prev_hash = row["entry_hash"]
         chain_ok = broken_id is None
         state, anchor = self._audit_anchor_state()
+        pending = self._audit_anchor_pending()
         if state == "sem_ancora":
             # Só banco em memória: âncora não se aplica.
             anchor_status = "sem_ancora"
+        elif pending == "restauracao":
+            # Pendência persistente de restauração (3R3): nunca
+            # íntegra até o procedimento autorizado resolver, mesmo
+            # que o arquivo da âncora pareça conferir.
+            anchor_status = "pendente"
+        elif pending == "gravacao":
+            anchor_status = "erro_gravacao"
         elif self._audit_anchor_error:
             anchor_status = "erro_gravacao"
         elif state == "invalida":
@@ -1058,6 +1139,7 @@ class Database:
                     "confere", "sem_ancora"),
                 "chain_ok": chain_ok,
                 "anchor_status": anchor_status,
+                "anchor_pending": pending or "",
                 "anchor_error": self._audit_anchor_error or "",
                 "entries": len(rows), "broken_id": broken_id}
 
@@ -3112,20 +3194,59 @@ class Database:
                 f"segurança ficou em: {safety}") from exc
         # Backup não ressuscita sessões: todos entram de novo. A
         # âncora da trilha é regenerada para o banco restaurado nesta
-        # ação administrativa registrada.
+        # ação administrativa registrada. Nenhuma falha aqui é
+        # engolida (Fase 3R3): a restauração só é concluída com o
+        # registro confirmado, a âncora gravada e a trilha verificada.
         self._session_token_hash = None
         self._actor_id = None
         try:
-            self.conn.execute("DELETE FROM sessions")
             actor = self.validate_session(restore_actor_id)
-            self._audit(
-                "restaurar_backup", "database", None,
-                "backup restaurado pelo administrador",
-                actor_id=actor["id"] if actor else None)
-            self._commit()
-            self._write_audit_anchor(force=True)
-        except Exception:
-            pass
+            with self._atomic():
+                self.conn.execute("DELETE FROM sessions")
+                self._audit(
+                    "restaurar_backup", "database", None,
+                    "backup restaurado pelo administrador",
+                    actor_id=actor["id"] if actor else None)
+                # Pendência na mesma transação: se a âncora não for
+                # confirmada abaixo, ela persiste e a próxima
+                # abertura não apresenta a trilha como íntegra.
+                self._set_audit_anchor_pending(
+                    "restauracao", commit=False)
+            self._write_audit_anchor(force=True, raise_on_error=True)
+            result = self.verify_audit_log()
+            if not result["ok"]:
+                raise ValidationError(
+                    "a verificação da trilha de auditoria não "
+                    f"confirmou a integridade ({result['anchor_status']})")
+        except Exception as exc:
+            # O banco já foi restaurado: preservar os dados
+            # restaurados, a cópia de segurança e os registros, e
+            # sinalizar a pendência sem declarar integridade. Se o
+            # registro transacional falhou, tenta persistir a
+            # pendência separadamente para a próxima abertura.
+            try:
+                if self._audit_anchor_pending() != "restauracao":
+                    self._set_audit_anchor_pending("restauracao")
+                # Sessões do backup não ressuscitam nem na falha.
+                self.conn.execute("DELETE FROM sessions")
+                self.conn.commit()
+            except Exception:
+                pass
+            self._audit_anchor_error = (
+                "Pendência da restauração: a trilha/âncora de "
+                "auditoria não foi confirmada.")
+            raise RestoreAuditPendingError(
+                "Os dados do backup foram restaurados, mas a "
+                "restauração NÃO foi concluída com integridade "
+                "confirmada: o registro na trilha de auditoria ou a "
+                "gravação da âncora falhou. Os dados restaurados e os "
+                "registros de auditoria foram preservados e a "
+                "pendência ficou sinalizada — a trilha não será "
+                "apresentada como íntegra. Um administrador deve "
+                "investigar e recuperar a âncora pelo procedimento "
+                "autorizado. A cópia de segurança da base anterior "
+                f"está preservada em: {safety}",
+                safety_path=safety) from exc
         return safety
 
     def reset_data(self, delete_services=False):

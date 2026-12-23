@@ -483,6 +483,21 @@ class LicenseProtectionError(ValidationError):
     """
 
 
+class LicenseMirrorError(LicenseProtectionError):
+    """Falha em um ou mais espelhos do estado da licença (Fase 3R3).
+
+    ``updated_mirrors``: espelhos que receberam o estado novo.
+    ``failed_mirrors``: espelhos que mantiveram o estado anterior.
+    A operação não é dada como concluída; a próxima gravação
+    bem-sucedida regrava todos os espelhos e realinha a divergência.
+    """
+
+    def __init__(self, message, updated_mirrors=(), failed_mirrors=()):
+        super().__init__(message)
+        self.updated_mirrors = tuple(updated_mirrors)
+        self.failed_mirrors = tuple(failed_mirrors)
+
+
 class _WindowsRegistryStore:
     """Espelho no registro do Windows (HKCU), quando disponível."""
 
@@ -497,13 +512,12 @@ class _WindowsRegistryStore:
             return None
 
     def write(self, text):
-        try:
-            import winreg
-            with winreg.CreateKey(winreg.HKEY_CURRENT_USER,
-                                  r"Software\C4AutoCenter") as key:
-                winreg.SetValueEx(key, "Licenca", 0, winreg.REG_SZ, text)
-        except Exception:
-            pass
+        # Falha de gravação no Registro sobe (Fase 3R3): quem chama
+        # registra o erro do espelho em vez de engoli-lo em silêncio.
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER,
+                              r"Software\C4AutoCenter") as key:
+            winreg.SetValueEx(key, "Licenca", 0, winreg.REG_SZ, text)
 
 
 class LicenseManager:
@@ -548,6 +562,9 @@ class LicenseManager:
         # disco); None quando a última gravação deu certo. Exposto em
         # status() para a tela avisar sem derrubar o sistema.
         self.persist_error = None
+        # Erro por espelho ('arquivo'/'registro'/'banco'), exposto em
+        # status(): divergência parcial nunca fica silenciosa (3R3).
+        self.mirror_errors = {}
         self._preserve_mirrors = False
         self.first_run = False
         self.tampered = False
@@ -613,22 +630,30 @@ class LicenseManager:
         try:
             with open(self.file_path, encoding="utf-8") as handle:
                 texts.append((0, "arquivo", handle.read()))
-        except Exception:
+        except FileNotFoundError:
             pass
+        except Exception as exc:
+            self.mirror_errors["arquivo"] = (
+                f"Não foi possível ler o espelho da licença em "
+                f"arquivo: {exc}")
         if self.registry is not None:
             try:
                 text = self.registry.read()
                 if text:
                     texts.append((1, "registro", text))
-            except Exception:
-                pass
+            except Exception as exc:
+                self.mirror_errors["registro"] = (
+                    f"Não foi possível ler o espelho da licença no "
+                    f"Registro do Windows: {exc}")
         if self.db is not None:
             try:
                 text = self.db.get_settings().get(DB_MIRROR_KEY)
                 if text:
                     texts.append((2, "banco", text))
-            except Exception:
-                pass
+            except Exception as exc:
+                self.mirror_errors["banco"] = (
+                    f"Não foi possível ler o espelho da licença no "
+                    f"banco de dados: {exc}")
         for prio, origem, text in texts:
             state = self._decode_state_text(text)
             if state is None:
@@ -640,16 +665,31 @@ class LicenseManager:
                 candidates.append((prio, origem, state))
         return candidates
 
+    def _refresh_persist_error(self):
+        self.persist_error = (
+            "; ".join(self.mirror_errors[name]
+                      for name in ("arquivo", "registro", "banco")
+                      if name in self.mirror_errors) or None)
+
     def _persist(self):
-        """Grava o estado nos espelhos, tudo protegido ou nada novo.
+        """Grava o estado nos espelhos sem falha silenciosa (3R3).
 
         A codificação (com proteção, quando habilitada) acontece antes
         de tocar em qualquer espelho: se ela falhar, arquivo, registro
         e banco mantêm o estado anterior válido e o erro sobe claro.
-        Falha ao gravar o arquivo também sobe e não atualiza os demais
-        espelhos. Sucesso limpa ``persist_error``.
+        O arquivo é o primeiro espelho: se ele falhar, os demais não
+        são tocados. Registro e banco são tentados mesmo se um deles
+        falhar; toda falha fica em ``mirror_errors``/``persist_error``
+        e sobe como ``LicenseMirrorError`` com os espelhos atualizados
+        e os que mantiveram o estado anterior. A próxima gravação
+        bem-sucedida regrava todos e realinha a divergência; na
+        abertura, a fusão conservadora dos espelhos continua valendo.
         """
-        text = self._encode_state_text()
+        try:
+            text = self._encode_state_text()
+        except LicenseProtectionError as exc:
+            self.persist_error = str(exc)
+            raise
         tmp_path = self.file_path + ".tmp"
         try:
             os.makedirs(self.state_dir, exist_ok=True)
@@ -662,41 +702,88 @@ class LicenseManager:
                     os.unlink(tmp_path)
             except OSError:
                 pass
-            raise LicenseProtectionError(
+            message = (
                 "Não foi possível gravar o estado da licença na pasta "
                 "de dados. Nada foi alterado e a licença anterior foi "
                 "preservada. Verifique espaço em disco e permissões "
-                "da pasta e tente de novo.") from exc
+                "da pasta e tente de novo.")
+            self.mirror_errors["arquivo"] = message
+            self._refresh_persist_error()
+            raise LicenseMirrorError(
+                message, updated_mirrors=(),
+                failed_mirrors=("arquivo",)) from exc
+        self.mirror_errors.pop("arquivo", None)
+        updated = ["arquivo"]
+        failed = []
         if self.registry is not None:
             try:
                 self.registry.write(text)
-            except Exception:
-                # Espelho secundário: arquivo (e banco, abaixo) já têm
-                # o estado protegido; o registro se realinha depois.
-                pass
-        self.sync_db_mirror()
-        self.persist_error = None
+            except Exception as exc:
+                failed.append("registro")
+                self.mirror_errors["registro"] = (
+                    "Não foi possível gravar o espelho da licença no "
+                    "Registro do Windows; esse espelho manteve o "
+                    f"estado anterior ({exc}).")
+            else:
+                updated.append("registro")
+                self.mirror_errors.pop("registro", None)
+        if self.db is not None:
+            error = self._write_db_mirror(text)
+            if error:
+                failed.append("banco")
+                self.mirror_errors["banco"] = error
+            else:
+                updated.append("banco")
+                self.mirror_errors.pop("banco", None)
+        self._refresh_persist_error()
+        if failed:
+            raise LicenseMirrorError(
+                "O estado da licença não foi gravado em todos os "
+                "espelhos (atualizados: "
+                + ", ".join(updated)
+                + "; com falha: " + ", ".join(failed)
+                + "). A operação não é dada como concluída; os "
+                "espelhos com falha mantiveram o estado anterior e "
+                "serão realinhados na próxima gravação bem-sucedida. "
+                "Se continuar, fale com o vendedor.",
+                updated_mirrors=updated, failed_mirrors=failed)
+
+    def _write_db_mirror(self, text):
+        """Grava o espelho no banco; devolve a mensagem de erro ou None."""
+        try:
+            self.db.save_settings({DB_MIRROR_KEY: text})
+        except Exception as exc:
+            return (
+                "Não foi possível atualizar o espelho da licença no "
+                "banco de dados; esse espelho manteve o estado "
+                f"anterior ({exc}).")
+        return None
 
     def sync_db_mirror(self):
         """Regrava o espelho no banco (ex.: depois de restaurar backup).
 
-        Falha de proteção ou de gravação sobe como erro claro: o
-        espelho antigo no banco não é substituído por texto simples
-        nem a falha é engolida em silêncio.
+        Falha de proteção ou de gravação sobe como erro claro e fica
+        registrada em ``mirror_errors``/``persist_error``: o espelho
+        antigo no banco não é substituído por texto simples nem a
+        falha é engolida em silêncio.
         """
         if self.db is None:
             return
-        text = self._encode_state_text()
         try:
-            self.db.save_settings({DB_MIRROR_KEY: text})
-        except LicenseProtectionError:
+            text = self._encode_state_text()
+        except LicenseProtectionError as exc:
+            self.persist_error = str(exc)
             raise
-        except Exception as exc:
-            raise LicenseProtectionError(
-                "Não foi possível atualizar o espelho da licença no "
-                "banco de dados. A licença anterior foi preservada; "
-                "tente de novo e, se continuar, fale com o vendedor."
-            ) from exc
+        error = self._write_db_mirror(text)
+        if error:
+            self.mirror_errors["banco"] = error
+            self._refresh_persist_error()
+            raise LicenseMirrorError(
+                error + " Tente de novo e, se continuar, fale com o "
+                "vendedor.",
+                updated_mirrors=(), failed_mirrors=("banco",))
+        self.mirror_errors.pop("banco", None)
+        self._refresh_persist_error()
 
     # ----- carga e fusão dos espelhos -----
     def _activation_verified(self, state) -> bool:
@@ -876,6 +963,7 @@ class LicenseManager:
             "device_mismatch": self.device_mismatch,
             "device_migrated": self.device_migrated,
             "persist_error": self.persist_error or "",
+            "mirror_errors": dict(self.mirror_errors),
         }
         if self.device_mismatch:
             result["state"] = "dispositivo"
@@ -922,6 +1010,17 @@ class LicenseManager:
         self.tampered = False
         try:
             self._touch(raise_on_error=True)
+        except LicenseMirrorError as exc:
+            if not exc.updated_mirrors:
+                # Nenhum espelho recebeu a ativação: desfaz a mutação.
+                self.state = previous_state
+                self.tampered = previous_tampered
+                self._preserve_mirrors = previous_preserve
+            # Com atualização parcial, o estado assinado já chegou a
+            # algum espelho: manter em memória, erro exposto e
+            # realinhamento na próxima gravação — sem dar a operação
+            # como concluída para a interface.
+            raise
         except LicenseProtectionError:
             # Ativação não gravada protegida não vale como concluída:
             # desfaz a mutação e avisa; os espelhos seguem anteriores.
@@ -965,6 +1064,12 @@ class LicenseManager:
         self._preserve_mirrors = False
         try:
             self._touch(raise_on_error=True)
+        except LicenseMirrorError as exc:
+            if not exc.updated_mirrors:
+                self.state = previous_state
+                (self.device_mismatch, self.tampered,
+                 self._preserve_mirrors) = previous_flags
+            raise
         except LicenseProtectionError:
             self.state = previous_state
             (self.device_mismatch, self.tampered,

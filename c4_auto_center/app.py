@@ -17,7 +17,8 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import __version__
 from .database import (OS_COLUMNS, OS_STATUS_LABELS,
-                       QUOTE_STATUS_LABELS, format_qty)
+                       QUOTE_STATUS_LABELS, RestoreAuditPendingError,
+                       format_qty)
 from .exporter import (
     export_quote_pdf,
     export_service_order_pdf,
@@ -4294,7 +4295,20 @@ class App:
             return
 
         def restore():
-            self.db.restore_from(os.path.abspath(path))
+            try:
+                self.db.restore_from(os.path.abspath(path))
+            except RestoreAuditPendingError:
+                # Dados restaurados, integridade NÃO confirmada
+                # (Fase 3R3): atualiza a tela e volta ao login, mas o
+                # aviso de pendência sobe — nunca "sucesso".
+                try:
+                    if self.license is not None:
+                        self.license.sync_db_mirror()
+                    self.refresh_all()
+                finally:
+                    if not self.demo:
+                        self.logout()
+                raise
             if self.license is not None:
                 # A licença atual manda: restaurar um backup antigo não
                 # reinicia o teste nem desfaz a ativação.
