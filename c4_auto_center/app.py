@@ -4256,6 +4256,20 @@ class App:
             messagebox.showerror("Atualização não aplicada", str(exc),
                                  parent=self.root)
             return
+        if not result.get("complete", True):
+            # Atualização aplicada, registro pendente (Fase 4R): não
+            # declarar sucesso integral nem reverter o que já vale.
+            messagebox.showwarning(
+                "Atualização aplicada com pendência de registro",
+                f"O C4 Auto Center foi atualizado para a versão "
+                f"{result['version']}, mas o histórico de "
+                "atualizações não pôde ser gravado.\n\n"
+                f"Detalhe: {result.get('history_error')}\n\n"
+                "A atualização está valendo; feche o sistema e abra "
+                "de novo pelo ícone. Avise o vendedor sobre a "
+                "pendência de registro. Seus dados e a ativação "
+                "foram mantidos.", parent=self.root)
+            return
         messagebox.showinfo(
             "Atualização concluída",
             f"O C4 Auto Center foi atualizado para a versão "

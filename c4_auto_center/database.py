@@ -436,7 +436,26 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self._prepare_schema_migration()
-        self._init_schema()
+        try:
+            self._init_schema()
+        except BaseException as exc:
+            # Migração que falha no meio não vira abertura "ok": a
+            # conexão fecha, o erro sobe claro e a cópia pré-migração
+            # (quando houve) fica preservada para recuperação.
+            backup = getattr(self, "pre_migration_backup", None)
+            try:
+                self.conn.rollback()
+            except sqlite3.Error:
+                pass
+            self.conn.close()
+            if backup:
+                raise ValidationError(
+                    "A atualização da estrutura do banco não foi "
+                    "concluída e o sistema não foi aberto. A cópia "
+                    f"de segurança anterior à migração foi preservada "
+                    f"em '{backup}'. Não apague esse arquivo; fale "
+                    f"com o vendedor. Detalhe: {exc}") from exc
+            raise
 
     def close(self):
         self.conn.close()
@@ -510,13 +529,16 @@ class Database:
         if self.path == ":memory:":
             return
         version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-        if version > SCHEMA_VERSION:
+        if version > SCHEMA_VERSION or version < 0:
             self.conn.close()
             raise ValidationError(
                 "Este banco é de uma versão mais nova do sistema "
                 f"(schema {version}) e não pode ser aberto por esta "
                 "versão sem risco de perda. Atualize o programa; "
-                "nada foi alterado.")
+                "nada foi alterado." if version > SCHEMA_VERSION else
+                "Este banco tem uma versão de schema inválida "
+                f"({version}) e não foi aberto nem alterado. "
+                "Restaure um backup válido ou fale com o vendedor.")
         has_tables = self.conn.execute(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table'"
         ).fetchone()[0]
@@ -524,14 +546,48 @@ class Database:
             stamp = self._now_fn().strftime("%Y%m%d-%H%M%S")
             backup_dir = os.path.join(
                 os.path.dirname(os.path.abspath(self.path)), "backups")
-            os.makedirs(backup_dir, exist_ok=True)
-            destination = os.path.join(
-                backup_dir, f"c4-auto-center-antes-da-migracao-{stamp}.db")
-            dest = sqlite3.connect(destination)
             try:
-                self.conn.backup(dest)
-            finally:
-                dest.close()
+                os.makedirs(backup_dir, exist_ok=True)
+                # Nome único: nunca sobrescrever uma cópia anterior.
+                destination = os.path.join(
+                    backup_dir,
+                    f"c4-auto-center-antes-da-migracao-{stamp}.db")
+                suffix = 2
+                while os.path.exists(destination):
+                    destination = os.path.join(
+                        backup_dir,
+                        f"c4-auto-center-antes-da-migracao-{stamp}"
+                        f"-{suffix}.db")
+                    suffix += 1
+                dest = sqlite3.connect(destination)
+                try:
+                    self.conn.backup(dest)
+                finally:
+                    dest.close()
+                # Integridade do backup conferida antes de migrar:
+                # cópia que não confere não serve de rede de segurança.
+                check = sqlite3.connect(
+                    f"file:{destination}?mode=ro", uri=True)
+                try:
+                    integrity = check.execute(
+                        "PRAGMA integrity_check").fetchone()[0]
+                    backed_version = check.execute(
+                        "PRAGMA user_version").fetchone()[0]
+                finally:
+                    check.close()
+                if integrity != "ok" or backed_version != version:
+                    raise OSError(
+                        "a cópia de segurança não passou na "
+                        f"verificação (integridade: {integrity})")
+            except (OSError, sqlite3.Error) as exc:
+                # Sem backup íntegro, nenhuma migração começa e o
+                # banco original fica exatamente como estava.
+                self.conn.close()
+                raise ValidationError(
+                    "Não foi possível criar e verificar a cópia de "
+                    "segurança antes da atualização do banco, então "
+                    "nenhuma migração foi feita e os dados não "
+                    f"foram alterados. Detalhe: {exc}") from exc
             self.pre_migration_backup = destination
 
     def _init_schema(self):
